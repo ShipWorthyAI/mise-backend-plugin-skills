@@ -2,66 +2,85 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import type { InstalledToolRecord, NativeToolRecord } from "./types.ts";
 
-export const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
-export const stateRoot = () =>
+export const hash = (value: string | Uint8Array): string =>
+  crypto.createHash("sha256").update(value).digest("hex");
+export const stateRoot = (): string =>
   path.join(
     process.env.MISE_STATE_DIR ||
       path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "mise"),
     "skills",
   );
-export const cacheRoot = () =>
+export const cacheRoot = (): string =>
   process.env.MISE_SKILLS_CACHE_DIR ||
   path.join(process.env.MISE_CACHE_DIR || path.join(os.homedir(), ".cache/mise"), "skills-backend");
-export const exists = (file) => {
+export const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+export const isErrorCode = (error: unknown, code: string): boolean =>
+  error instanceof Error && "code" in error && error.code === code;
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+export const within = (root: string, file: string): boolean =>
+  file === root || file.startsWith(root + path.sep);
+export function exists(file: string): boolean {
   try {
     fs.lstatSync(file);
     return true;
   } catch (error) {
-    if (error.code === "ENOENT") return false;
-    throw error;
-  }
-};
-export const within = (root, file) => file === root || file.startsWith(root + path.sep);
-export function readJSON(file, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT" && fallback !== undefined) return fallback;
+    if (isErrorCode(error, "ENOENT")) return false;
     throw error;
   }
 }
-export function writeJSON(file, value) {
+export function readJSON<T>(file: string): T;
+export function readJSON<T>(file: string, fallback: T): T;
+export function readJSON<T>(file: string, fallback?: T): T {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch (error) {
+    if (isErrorCode(error, "ENOENT") && fallback !== undefined) return fallback;
+    throw error;
+  }
+}
+export function writeJSON(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
   fs.renameSync(temporary, file);
 }
-export function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    ...options,
-    env: { ...process.env, MISE_NO_HOOKS: "1", ...options.env },
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0)
-    throw new Error(
-      `${path.basename(command)} ${args[0] || ""}: ${(result.stderr || result.stdout || `exit ${result.status}`).trim()}`,
-    );
-  return result.stdout.trimEnd();
+export interface RunOptions {
+  cwd?: string;
+  env?: Record<string, string | undefined>;
 }
-export const mise = (args, cwd, offline = true) =>
+export function run(command: string, args: readonly string[], options: RunOptions = {}): string {
+  const result = Bun.spawnSync([command, ...args], {
+    cwd: options.cwd,
+    env: { ...process.env, MISE_NO_HOOKS: "1", ...options.env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdout = result.stdout.toString();
+  if (result.exitCode !== 0)
+    throw new Error(
+      `${path.basename(command)} ${args[0] || ""}: ${(result.stderr.toString() || stdout || `exit ${result.exitCode}`).trim()}`,
+    );
+  return stdout.trimEnd();
+}
+export const mise = (args: readonly string[], cwd: string, offline = true): string =>
   run(process.env.MISE_BIN || "mise", args, { cwd, env: { MISE_OFFLINE: offline ? "1" : "0" } });
-export function globalTool(name) {
-  const records = JSON.parse(mise(["ls", "--global", "--current", "--json", name], os.tmpdir()));
-  const record = records.find((entry) => entry.installed);
+export function globalTool(name: string): InstalledToolRecord {
+  const records = JSON.parse(
+    mise(["ls", "--global", "--current", "--json", name], "/"),
+  ) as NativeToolRecord[];
+  const record = records.find(
+    (entry): entry is InstalledToolRecord =>
+      entry.installed && typeof entry.install_path === "string",
+  );
   if (!record)
     throw new Error(`skills requires ${name}: install it with mise in the global configuration`);
   return record;
 }
-export async function locked(file, action) {
+export async function locked<T>(file: string, action: () => T | Promise<T>): Promise<T> {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + 120000;
   while (true) {
@@ -69,19 +88,19 @@ export async function locked(file, action) {
       fs.mkdirSync(file, { mode: 0o700 });
       break;
     } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      let owner;
+      if (!isErrorCode(error, "EEXIST")) throw error;
+      let owner: { pid: number } | null;
       try {
-        owner = readJSON(path.join(file, "owner.json"), null);
+        owner = readJSON<{ pid: number } | null>(path.join(file, "owner.json"), null);
       } catch (race) {
-        if (race.code === "ENOENT") continue;
+        if (isErrorCode(race, "ENOENT")) continue;
         throw race;
       }
       if (owner) {
         try {
           process.kill(owner.pid, 0);
         } catch (probe) {
-          if (probe.code === "ESRCH") {
+          if (isErrorCode(probe, "ESRCH")) {
             fs.rmSync(file, { recursive: true, force: true });
             continue;
           }
@@ -93,12 +112,12 @@ export async function locked(file, action) {
             continue;
           }
         } catch (race) {
-          if (race.code === "ENOENT") continue;
+          if (isErrorCode(race, "ENOENT")) continue;
           throw race;
         }
       }
       if (Date.now() > deadline) throw new Error(`timed out waiting for skills lock ${file}`);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await Bun.sleep(30);
     }
   }
   writeJSON(path.join(file, "owner.json"), { pid: process.pid });
@@ -108,10 +127,10 @@ export async function locked(file, action) {
     fs.rmSync(file, { recursive: true, force: true });
   }
 }
-export function digestDirectory(root) {
+export function digestDirectory(root: string): string {
   const digest = crypto.createHash("sha256");
   const base = fs.realpathSync(root);
-  function walk(directory, prefix = "", ancestors = new Set()) {
+  function walk(directory: string, prefix = "", ancestors: Set<string> = new Set()): void {
     const real = fs.realpathSync(directory);
     if (!within(base, real) || ancestors.has(real))
       throw new Error(`unsafe skill symlink: ${directory}`);

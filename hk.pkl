@@ -2,8 +2,12 @@ amends "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Config.
 
 import "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Builtins.pkl"
 
-exclude = List("node_modules/**", "lib/runtime.mjs", ".scratch/**", ".mise/locks/**")
+exclude = List("node_modules/**", ".scratch/**", ".mise/locks/**")
 fail_fast = false
+
+local function runWithBun(spec: CommandSpec): CommandSpec = (spec) {
+  command = (spec.command) { argv = List("bun", "--bun", "run") + spec.command.argv }
+}
 
 local checks: Mapping<String, Step | Group> = new Mapping {
   ["selene"] = Builtins.selene
@@ -11,9 +15,19 @@ local checks: Mapping<String, Step | Group> = new Mapping {
   ["pkl"] = Builtins.pkl
   ["pkl-format"] = (Builtins.pkl_format) { depends = "pkl" }
   ["mise-format"] = Builtins.mise
-  ["oxlint"] = Builtins.ox_lint
+  ["oxlint"] = (Builtins.ox_lint) {
+    check = runWithBun(Builtins.ox_lint.check)
+    fix = runWithBun(Builtins.ox_lint.fix)
+  }
+  ["typescript"] = new Step {
+    glob = List("src/**/*.ts", "tests/**/*.ts", "tsconfig.json", "package.json", "bun.lock")
+    check = "bun run typecheck"
+  }
   ["oxfmt"] = (Builtins.oxfmt) {
     depends = "oxlint"
+    check = runWithBun(Builtins.oxfmt.check)
+    check_diff = runWithBun(Builtins.oxfmt.check_diff)
+    fix = runWithBun(Builtins.oxfmt.fix)
     exclude = List("mise.toml", "mise.lock")
   }
   ["shellcheck"] = Builtins.shellcheck

@@ -1,7 +1,16 @@
+import type {
+  Scope,
+  AgentSelection,
+  EffectSelection,
+  TargetSnapshot,
+  OwnedSkill,
+  InstallManifest,
+  SkillAdapter,
+} from "../types.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { exists, globalTool, run, digestDirectory, within } from "../shared.mjs";
+import { exists, globalTool, run, readJSON, digestDirectory, within } from "../shared.ts";
 
 // The manager creates the links. These paths let us check ownership before it
 // can replace anything. Universal agents share the canonical .agents directory.
@@ -16,7 +25,7 @@ const universal = new Set([
   "cline",
   "kilo",
 ]);
-const linked = {
+const linked: Record<string, readonly [string, string?]> = {
   "claude-code": [".claude", "CLAUDE_CONFIG_DIR"],
   grok: [".grok", "GROK_HOME"],
   roo: [".roo"],
@@ -24,10 +33,10 @@ const linked = {
   goose: [".goose"],
   openhands: [".openhands"],
 };
-export function canonical(scope, name) {
+export function canonical(scope: Scope, name: string): string {
   return path.join(scope.root, ".agents/skills", name);
 }
-export function agentRoot(scope, agent) {
+export function agentRoot(scope: Scope, agent: string): string {
   if (universal.has(agent)) return path.join(scope.root, ".agents/skills");
   const entry = linked[agent];
   if (!entry)
@@ -46,7 +55,11 @@ export function agentRoot(scope, agent) {
     "skills",
   );
 }
-export function selectedAgents(scope, manifest, previous) {
+export function selectedAgents(
+  scope: Scope,
+  manifest: AgentSelection,
+  previous?: OwnedSkill,
+): string[] {
   if (manifest.agents) {
     if (!manifest.agents.length)
       throw new Error("explicit agents must contain at least one registered agent");
@@ -59,7 +72,7 @@ export function selectedAgents(scope, manifest, previous) {
     if (exists(path.dirname(agentRoot(scope, agent)))) agents.push(agent);
   return agents;
 }
-function parentSafety(scope, target) {
+function parentSafety(scope: Scope, target: string): void {
   if (!within(scope.root, target))
     throw new Error(`agent destination is outside the scope: ${target}`);
   for (
@@ -71,18 +84,18 @@ function parentSafety(scope, target) {
       throw new Error(`refusing symlinked skill parent: ${current}`);
   }
 }
-export function snapshot(target) {
+export function snapshot(target: string): TargetSnapshot {
   const stat = fs.lstatSync(target);
   if (stat.isSymbolicLink()) return { kind: "link", link: fs.readlinkSync(target) };
   if (stat.isDirectory()) return { kind: "directory", digest: digestDirectory(target) };
   throw new Error(`skill destination is not a directory: ${target}`);
 }
-function checkSnapshot(target, expected) {
+function checkSnapshot(target: string, expected: TargetSnapshot): void {
   if (!exists(target)) return;
   if (JSON.stringify(snapshot(target)) !== JSON.stringify(expected))
     throw new Error(`refusing modified or foreign skill destination: ${target}`);
 }
-export function targets(scope, name, agents) {
+export function targets(scope: Scope, name: string, agents: readonly string[]): string[] {
   return [
     ...new Set([
       canonical(scope, name),
@@ -90,7 +103,7 @@ export function targets(scope, name, agents) {
     ]),
   ];
 }
-export function lockPath(scope) {
+export function lockPath(scope: Scope): string {
   return scope.global
     ? path.join(
         process.env.XDG_STATE_HOME || path.join(os.homedir(), ".agents"),
@@ -98,7 +111,12 @@ export function lockPath(scope) {
       )
     : path.join(scope.root, "skills-lock.json");
 }
-export function preflight(scope, name, agents, previous) {
+export function preflight(
+  scope: Scope,
+  name: string,
+  agents: readonly string[],
+  previous?: OwnedSkill,
+): void {
   const lock = lockPath(scope);
   if (exists(lock) && fs.lstatSync(lock).isSymbolicLink())
     throw new Error(`preserve the Skills lock as a regular file before migration: ${lock}`);
@@ -114,33 +132,35 @@ export function preflight(scope, name, agents, previous) {
     checkSnapshot(target, expected);
   }
 }
-export function cli(scope, args) {
+export function cli(scope: Scope, args: readonly string[]): string {
   const record = globalTool("npm:skills");
-  const entrypoint = ["node_modules/skills/bin/cli.mjs", "bin/skills", "node_modules/.bin/skills"]
-    .map((relative) => path.join(record.install_path, relative))
-    .find(exists);
+  const packageFile = path.join(record.install_path, "node_modules/skills/package.json");
+  const metadata = readJSON<{ bin?: string | Record<string, string> }>(packageFile);
+  const entrypoint = typeof metadata.bin === "string" ? metadata.bin : metadata.bin?.skills;
   if (!entrypoint)
     throw new Error("the configured npm:skills installation has no Skills executable");
-  const executable = fs.realpathSync(entrypoint);
-  return run(process.execPath, [executable, ...args, ...(scope.global ? ["--global"] : [])], {
-    cwd: scope.root,
-    env: { DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", CI: "1" },
-  });
+  const executable = fs.realpathSync(path.resolve(path.dirname(packageFile), entrypoint));
+  return run(
+    process.execPath,
+    [...process.execArgv, executable, ...args, ...(scope.global ? ["--global"] : [])],
+    {
+      cwd: scope.root,
+      env: { DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", CI: "1" },
+    },
+  );
 }
-export function capture(scope, manifest, agents) {
+export function capture(scope: Scope, manifest: InstallManifest, agents: string[]): OwnedSkill {
   const destination = canonical(scope, manifest.skill);
   if (!fs.existsSync(path.join(destination, "SKILL.md")))
     throw new Error(`Skills did not install ${manifest.skill}`);
   if (digestDirectory(destination) !== manifest.digest)
     throw new Error(`Skills installed unexpected content for ${manifest.skill}`);
-  const recorded = {};
+  const recorded: Record<string, TargetSnapshot> = {};
   for (const target of targets(scope, manifest.skill, agents)) {
     if (!exists(target)) throw new Error(`Skills did not create agent destination: ${target}`);
-    recorded[target] = snapshot(target);
-    if (
-      recorded[target].kind === "link" &&
-      fs.realpathSync(target) !== fs.realpathSync(destination)
-    )
+    const value = snapshot(target);
+    recorded[target] = value;
+    if (value.kind === "link" && fs.realpathSync(target) !== fs.realpathSync(destination))
       throw new Error(`unexpected agent link: ${target}`);
   }
   return {
@@ -153,7 +173,7 @@ export function capture(scope, manifest, agents) {
     targets: recorded,
   };
 }
-export function add(scope, manifest, previous) {
+export function add(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): OwnedSkill {
   const agents = selectedAgents(scope, manifest, previous);
   preflight(scope, manifest.skill, agents, previous);
   if (previous && JSON.stringify(agents) !== JSON.stringify(previous.agents))
@@ -170,18 +190,18 @@ export function add(scope, manifest, previous) {
       "--yes",
       "--json",
     ]),
-  );
+  ) as Array<{ name?: string; status: string }>;
   if (!response.some((entry) => entry.name === manifest.skill && entry.status === "installed"))
     throw new Error(`Skills did not report successful installation of ${manifest.skill}`);
   return capture(scope, manifest, agents);
 }
-export function remove(scope, previous) {
+export function remove(scope: Scope, previous: OwnedSkill): void {
   preflight(scope, previous.skill, previous.agents, previous);
   cli(scope, ["remove", previous.skill, "--agent", ...previous.agents, "--yes"]);
   for (const target of Object.keys(previous.targets))
     if (exists(target)) throw new Error(`Skills did not remove ${target}`);
 }
-export function unchanged(scope, manifest, previous) {
+export function unchanged(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): boolean {
   if (
     !previous ||
     previous.commit !== manifest.commit ||
@@ -195,11 +215,11 @@ export function unchanged(scope, manifest, previous) {
   return Object.keys(previous.targets).every(exists);
 }
 
-export function validate(scope, manifest, previous) {
+export function validate(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): void {
   preflight(scope, manifest.skill, selectedAgents(scope, manifest, previous), previous);
 }
 
-export function effects(scope, manifest, previous) {
+export function effects(scope: Scope, manifest: EffectSelection, previous?: OwnedSkill): string[] {
   return [
     ...targets(scope, manifest.skill, selectedAgents(scope, manifest, previous)),
     ...Object.keys(previous?.targets || {}),
@@ -207,4 +227,4 @@ export function effects(scope, manifest, previous) {
   ];
 }
 
-export default { add, remove, unchanged, validate, effects };
+export default { add, remove, unchanged, validate, effects } satisfies SkillAdapter;

@@ -30,7 +30,7 @@ _mise_skills_snapshot() {
 
 _mise_skills_precmd() {
 	emulate -L zsh
-	local REPLY output node_install
+	local REPLY output bun_install
 	local skills_state=${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/skills
 	[[ ! -e "$skills_state/migration-in-progress" ]] || return 0
 	local current_env="${MISE_ENV-}|${XDG_STATE_HOME-}|${MISE_STATE_DIR-}|${MISE_CONFIG_DIR-}"
@@ -39,11 +39,11 @@ _mise_skills_precmd() {
 		return 0
 	fi
 	(($+commands[mise] && $+commands[jq])) || return 0
-	node_install=$(MISE_NO_HOOKS=1 MISE_OFFLINE=1 mise --quiet --cd / ls --global --current --json node | jq -er 'map(select(.installed))[0].install_path') || {
-		print -u2 -- 'mise skills: no globally installed Node runtime; run mise install node'
+	bun_install=$(MISE_NO_HOOKS=1 MISE_OFFLINE=1 mise --quiet --cd / ls --global --current --json bun | jq -er 'map(select(.installed))[0].install_path') || {
+		print -u2 -- 'mise skills: no globally installed Bun runtime; run mise install bun'
 		return 0
 	}
-	output=$("$node_install/bin/node" "$_MISE_SKILLS_PLUGIN_ROOT/lib/runtime.mjs" reconcile "$PWD") || return 0
+	output=$("$bun_install/bin/bun" --no-env-file --no-install "$_MISE_SKILLS_PLUGIN_ROOT/src/runtime.ts" reconcile "$PWD") || return 0
 	_MISE_SKILLS_WATCHES=("${(@f)output}")
 	_mise_skills_snapshot
 	_MISE_SKILLS_SNAPSHOT=$REPLY

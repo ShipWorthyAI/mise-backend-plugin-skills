@@ -1,17 +1,46 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "yaml";
-import { getAdapter } from "./adapters/index.mjs";
-import { hash, cacheRoot, run, locked, readJSON, writeJSON, digestDirectory } from "./shared.mjs";
+import type {
+  BackendRequest,
+  InstallRequest,
+  Repository,
+  SkillDefinition,
+  ResolvedSkill,
+  AvailableVersion,
+  InstallManifest,
+} from "./types.ts";
+import { getAdapter } from "./adapters/index.ts";
+import {
+  hash,
+  cacheRoot,
+  run,
+  locked,
+  readJSON,
+  writeJSON,
+  digestDirectory,
+  isRecord,
+} from "./shared.ts";
 
-const git = (repository, args) => run("git", ["-C", repository, ...args]);
-function identifier(tool) {
+const git = (repository: string, args: readonly string[]): string =>
+  run("git", ["-C", repository, ...args]);
+function identifier(tool: string): { repository: string; selector: string } {
   const match = /^([\w.-]+)\/([\w.-]+)\/(.+)$/.exec(tool || "");
-  if (!match || match[3].split("/").some((part) => !part || part === "." || part === ".."))
+  const owner = match?.[1],
+    name = match?.[2],
+    selector = match?.[3];
+  if (
+    !owner ||
+    !name ||
+    !selector ||
+    selector.split("/").some((part) => !part || part === "." || part === "..")
+  )
     throw new Error("expected skills:owner/repo/skill");
-  return { repository: `${match[1]}/${match[2]}`, selector: match[3] };
+  return { repository: `${owner}/${name}`, selector };
 }
-export async function repositoryFor(ctx, action) {
+export async function repositoryFor<T>(
+  ctx: BackendRequest,
+  action: (repository: Repository) => T | Promise<T>,
+): Promise<T> {
   const id = identifier(ctx.tool);
   const options = ctx.options || {};
   getAdapter(options.cli || "vercel-labs/skills");
@@ -31,7 +60,10 @@ export async function repositoryFor(ctx, action) {
     if (!fs.existsSync(path.join(root, "HEAD")))
       run("git", ["clone", "--mirror", "--filter=blob:none", "--", url, root]);
     // Share a refresh across Lua invocations belonging to the same mise process.
-    const stamp = readJSON(path.join(root, "skills-fetch.json"), {});
+    const stamp = readJSON<{ parent?: number; branch?: string }>(
+      path.join(root, "skills-fetch.json"),
+      {},
+    );
     if (path.isAbsolute(url) || stamp.parent !== process.ppid) {
       git(root, ["fetch", "--prune", "origin"]);
       const head = run("git", ["ls-remote", "--symref", url, "HEAD"]);
@@ -39,14 +71,14 @@ export async function repositoryFor(ctx, action) {
       if (!branch) throw new Error(`cannot discover default branch of ${id.repository}`);
       writeJSON(path.join(root, "skills-fetch.json"), { parent: process.ppid, branch });
     }
-    const branch = readJSON(path.join(root, "skills-fetch.json")).branch;
+    const { branch } = readJSON<{ branch: string }>(path.join(root, "skills-fetch.json"));
     return action({ root, branch, ...id, options, url });
   });
 }
-export function discover(repository, revision) {
+export function discover(repository: Repository, revision: string): ResolvedSkill {
   const commit = git(repository.root, ["rev-parse", "--verify", `${revision}^{commit}`]);
   const indexFile = path.join(repository.root, "skills-index", `${commit}.json`);
-  let candidates = readJSON(indexFile, null);
+  let candidates = readJSON<SkillDefinition[] | null>(indexFile, null);
   if (!candidates) {
     const files = git(repository.root, ["ls-tree", "-r", "--name-only", commit])
       .split("\n")
@@ -56,13 +88,13 @@ export function discover(repository, revision) {
       const text = git(repository.root, ["show", `${commit}:${file}`]);
       const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
       if (!frontmatter) continue;
-      let data;
+      let data: unknown;
       try {
-        data = parse(frontmatter[1]);
+        data = Bun.YAML.parse(frontmatter[1] ?? "");
       } catch {
         continue;
       }
-      if (typeof data?.name === "string")
+      if (isRecord(data) && typeof data.name === "string")
         candidates.push({ name: data.name, file, directory: path.posix.dirname(file) });
     }
     writeJSON(indexFile, candidates);
@@ -71,15 +103,19 @@ export function discover(repository, revision) {
     (candidate) =>
       candidate.name === repository.selector || candidate.directory === repository.selector,
   );
-  if (matches.length !== 1)
+  const selected = matches[0];
+  if (matches.length !== 1 || !selected)
     throw new Error(
       `${repository.repository}/${repository.selector}: ${matches.length ? "ambiguous skill name" : "skill not found"} at ${commit}`,
     );
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(matches[0].name))
-    throw new Error(`unsafe skill name: ${matches[0].name}`);
-  return { ...matches[0], commit };
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(selected.name))
+    throw new Error(`unsafe skill name: ${selected.name}`);
+  return { ...selected, commit };
 }
-export function orderedVersion(repository, commit) {
+export function orderedVersion(
+  repository: Pick<Repository, "root">,
+  commit: string,
+): AvailableVersion {
   const count = git(repository.root, ["rev-list", "--count", commit]);
   const timestamp = git(repository.root, ["show", "-s", "--format=%ct", commit]);
   return {
@@ -87,7 +123,7 @@ export function orderedVersion(repository, commit) {
     created_at: new Date(Number(timestamp) * 1000).toISOString(),
   };
 }
-export async function listVersions(ctx) {
+export async function listVersions(ctx: BackendRequest): Promise<{ versions: AvailableVersion[] }> {
   return repositoryFor(ctx, (repository) => {
     const skill = discover(repository, repository.branch);
     const indexFile = path.join(
@@ -95,7 +131,7 @@ export async function listVersions(ctx) {
       "skills-versions",
       `${hash(skill.directory)}.json`,
     );
-    const cached = readJSON(indexFile, {});
+    const cached = readJSON<Record<string, AvailableVersion>>(indexFile, {});
     const commits = git(repository.root, [
       "log",
       "--first-parent",
@@ -107,28 +143,28 @@ export async function listVersions(ctx) {
       .split("\n")
       .filter(Boolean)
       .reverse();
-    const versions = [];
+    const versions: AvailableVersion[] = [];
     for (const commit of commits) {
       try {
         git(repository.root, ["rev-parse", "--verify", `${commit}:${skill.file}`]);
       } catch {
         continue;
       }
-      cached[commit] ||= orderedVersion(repository, commit);
-      versions.push(cached[commit]);
+      const version = (cached[commit] ??= orderedVersion(repository, commit));
+      versions.push(version);
     }
     writeJSON(indexFile, cached);
     if (!versions.length) throw new Error(`no revisions for ${ctx.tool}`);
     return { versions };
   });
 }
-export async function install(ctx) {
+export async function install(ctx: InstallRequest): Promise<Record<string, never>> {
   return repositoryFor(ctx, (repository) => {
     const canonical = /^\d+\.\d+\.0\+g([0-9a-f]{40})$/.exec(ctx.version);
     const requested = canonical?.[1] || ctx.version;
     if (!/^[0-9a-f]{7,40}$/.test(requested))
       throw new Error(`expected a commit or resolved skills version, got ${ctx.version}`);
-    let skill;
+    let skill: ResolvedSkill;
     try {
       skill = discover(repository, requested);
     } catch (error) {
@@ -158,7 +194,7 @@ export async function install(ctx) {
       "rev-parse",
       `${skill.commit}:${skill.directory === "." ? "" : skill.directory}`,
     ]);
-    writeJSON(path.join(ctx.install_path, ".skills-install.json"), {
+    const manifest: InstallManifest = {
       schema: 1,
       tool: ctx.tool,
       version: ctx.version,
@@ -175,7 +211,8 @@ export async function install(ctx) {
         : null,
       source: directory,
       digest: digestDirectory(directory),
-    });
+    };
+    writeJSON(path.join(ctx.install_path, ".skills-install.json"), manifest);
     return {};
   });
 }

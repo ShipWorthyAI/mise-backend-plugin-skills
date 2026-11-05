@@ -1,10 +1,18 @@
+import type {
+  Repository,
+  LegacySkill,
+  LegacyLock,
+  MigrationInventory,
+  Scope,
+  TargetSnapshot,
+} from "./types.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { repositoryFor } from "./git.mjs";
-import { readJSON, writeJSON, run, digestDirectory, exists } from "./shared.mjs";
-import { canonical, selectedAgents, agentRoot, targets, snapshot } from "./adapters/vercel.mjs";
+import { repositoryFor } from "./git.ts";
+import { readJSON, writeJSON, run, digestDirectory, exists, errorMessage } from "./shared.ts";
+import { canonical, selectedAgents, agentRoot, targets, snapshot } from "./adapters/vercel.ts";
 
 const optionalPackaging = new Set([
   "README.md",
@@ -12,9 +20,10 @@ const optionalPackaging = new Set([
   "rules/_sections.md",
   "rules/_template.md",
 ]);
-const git = (repository, args) => run("git", ["-C", repository.root, ...args]);
+const git = (repository: Pick<Repository, "root">, args: readonly string[]): string =>
+  run("git", ["-C", repository.root, ...args]);
 
-function equivalentTree(source, installed) {
+function equivalentTree(source: string, installed: string): boolean {
   // Older registry packages omitted documentation and rule build templates.
   // Every installed file must still match upstream byte-for-byte.
   for (const name of fs.readdirSync(source)) {
@@ -37,7 +46,12 @@ function equivalentTree(source, installed) {
   return true;
 }
 
-export function verifiedTree(repository, entry, installed, verify) {
+export function verifiedTree(
+  repository: Pick<Repository, "root">,
+  entry: Pick<LegacySkill, "skillPath" | "skillFolderHash">,
+  installed: string,
+  verify: string,
+): string {
   const content = fs.readFileSync(path.join(installed, "SKILL.md"));
   const blob = crypto
     .createHash("sha1")
@@ -45,11 +59,11 @@ export function verifiedTree(repository, entry, installed, verify) {
     .update(content)
     .digest("hex");
   const directory = path.posix.dirname(entry.skillPath);
-  const candidates = new Set();
-  function check(tree) {
+  const candidates = new Set<string>();
+  function check(tree: string): boolean {
     if (!/^[0-9a-f]{40}$/.test(tree) || candidates.has(tree)) return false;
     candidates.add(tree);
-    let id;
+    let id: string;
     try {
       id = git(repository, ["rev-parse", `${tree}:SKILL.md`]);
     } catch {
@@ -67,7 +81,7 @@ export function verifiedTree(repository, entry, installed, verify) {
   for (const commit of git(repository, ["log", "--all", "--format=%H", "--", entry.skillPath])
     .split("\n")
     .filter(Boolean)) {
-    let candidate;
+    let candidate: string;
     try {
       candidate = git(repository, ["rev-parse", `${commit}:${entry.skillPath}`]);
     } catch {
@@ -85,10 +99,13 @@ export function verifiedTree(repository, entry, installed, verify) {
 }
 
 // Explicit migration only: ordinary reconciliation never adopts foreign files.
-export async function prepareMigration(legacyFile, outputFile) {
-  const legacy = readJSON(legacyFile);
-  const scope = { global: true, root: fs.realpathSync(os.homedir()) };
-  const inventory = { schema: 1, skills: {}, missing: [], errors: [] };
+export async function prepareMigration(
+  legacyFile: string,
+  outputFile: string,
+): Promise<MigrationInventory> {
+  const legacy = readJSON<LegacyLock>(legacyFile);
+  const scope: Scope = { global: true, root: fs.realpathSync(os.homedir()) };
+  const inventory: MigrationInventory = { schema: 1, skills: {}, missing: [], errors: [] };
   for (const [name, entry] of Object.entries(legacy.skills)) {
     if (entry.sourceType !== "github") {
       inventory.errors.push(`${name}: unsupported legacy source`);
@@ -109,7 +126,7 @@ export async function prepareMigration(legacyFile, outputFile) {
           const agents = selectedAgents(scope, { agents: null }).filter((agent) =>
             exists(path.join(agentRoot(scope, agent), name)),
           );
-          const recorded = {};
+          const recorded: Record<string, TargetSnapshot> = {};
           for (const target of targets(scope, name, agents)) {
             if (!exists(target)) continue;
             const value = snapshot(target);
@@ -138,8 +155,8 @@ export async function prepareMigration(legacyFile, outputFile) {
         }
       });
     } catch (error) {
-      inventory.errors.push(`${name}: ${error.message}`);
-      console.error(`migration conflict: ${name}: ${error.message}`);
+      inventory.errors.push(`${name}: ${errorMessage(error)}`);
+      console.error(`migration conflict: ${name}: ${errorMessage(error)}`);
     }
   }
   writeJSON(outputFile, inventory);

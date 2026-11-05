@@ -3,7 +3,6 @@
 pkl = "0.32.2"
 stylua = "2.6.0"
 "aqua:Kampfkarren/selene/light" = "0.32.0"
-node = "26.13.0"
 bun = "latest"
 "npm:oxlint" = "1.90.0"
 "npm:oxfmt" = "0.75.0"
@@ -18,13 +17,9 @@ description = "Check formatting and code without changing files"
 run = "hk check --all"
 
 [tasks.fix]
-description = "Repair formatting and rebuild the bundled helper"
-run = ["hk fix --all", "bun run build"]
+description = "Repair formatting"
+run = "hk fix --all"
 
 [tasks.test]
 description = "Exercise Git versions and real mise/Skills lifecycle isolation"
-run = [
-  "bun run build",
-  "node --test tests/runtime.test.mjs",
-  "bash tests/integration.test.sh",
-]
+run = "bun test tests"

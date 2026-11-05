@@ -2,28 +2,33 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { listVersions, install } from "../src/git.mjs";
-import { run, digestDirectory } from "../src/shared.mjs";
-import { transaction, recover } from "../src/transaction.mjs";
-import { verifiedTree } from "../src/migration.mjs";
-import { selectedAgents } from "../src/adapters/vercel.mjs";
+import { afterEach, test } from "bun:test";
+import type { InstallManifest } from "../src/types.ts";
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+import { listVersions, install } from "../src/git.ts";
+import { run, digestDirectory } from "../src/shared.ts";
+import { transaction, recover } from "../src/transaction.ts";
+import { verifiedTree } from "../src/migration.ts";
+import { selectedAgents } from "../src/adapters/vercel.ts";
 
-test("Git versions ignore unrelated commits and order equal/backward dates by ancestry", async (t) => {
+test("Git versions ignore unrelated commits and order equal/backward dates by ancestry", async () => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "skills-git-test-"));
-  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  cleanups.push(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const repository = path.join(fixture, "repository");
   fs.mkdirSync(repository);
   run("git", ["init", "-b", "main", repository]);
   const previousCache = process.env.MISE_SKILLS_CACHE_DIR;
   process.env.MISE_SKILLS_CACHE_DIR = path.join(fixture, "cache");
-  t.after(() => {
+  cleanups.push(() => {
     if (previousCache === undefined) delete process.env.MISE_SKILLS_CACHE_DIR;
     else process.env.MISE_SKILLS_CACHE_DIR = previousCache;
   });
   const file = path.join(repository, "nested/different-folder/SKILL.md");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  function commit(content, date, target = file) {
+  function commit(content: string, date: string, target = file): string {
     fs.writeFileSync(
       target,
       target === file ? `---\nname: demo-skill\ndescription: Fixture\n---\n${content}\n` : content,
@@ -62,12 +67,16 @@ test("Git versions ignore unrelated commits and order equal/backward dates by an
   const backward = commit("revision four", "2026-10-02T13:00:00Z");
   const versions = (await listVersions(ctx)).versions;
   assert.equal(versions.length, 4);
+  assert.ok(versions[2]);
+  assert.ok(versions[3]);
   assert.match(versions[2].version, new RegExp(`^4\\.\\d+\\.0\\+g${equalDate}$`));
   assert.match(versions[3].version, new RegExp(`^5\\.\\d+\\.0\\+g${backward}$`));
   assert.equal(versions[3].created_at, "2026-10-02T13:00:00.000Z");
   const destination = path.join(fixture, "install");
   await install({ ...ctx, version: first, install_path: destination });
-  const metadata = JSON.parse(fs.readFileSync(path.join(destination, ".skills-install.json")));
+  const metadata = JSON.parse(
+    fs.readFileSync(path.join(destination, ".skills-install.json"), "utf8"),
+  ) as InstallManifest;
   assert.equal(metadata.commit, first);
   assert.equal(metadata.skill_path, "nested/different-folder/SKILL.md");
   assert.match(fs.readFileSync(path.join(metadata.source, "SKILL.md"), "utf8"), /revision one/);
@@ -98,9 +107,9 @@ test("Git versions ignore unrelated commits and order equal/backward dates by an
   assert.throws(() => digestDirectory(metadata.source), /leaves its directory/);
 });
 
-test("a failed manager operation restores existing files and discards partial new files", (t) => {
+test("a failed manager operation restores existing files and discards partial new files", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "skills-transaction-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   const original = path.join(root, "owned/SKILL.md");
   const created = path.join(root, "new-skill");
   fs.mkdirSync(path.dirname(original));

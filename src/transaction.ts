@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { exists, readJSON, writeJSON } from "./shared.mjs";
+import { exists, readJSON, writeJSON } from "./shared.ts";
 
-function copy(source, target) {
+interface JournalEntry {
+  target: string;
+  backup: string | null;
+}
+
+function copy(source: string, target: string): void {
   const stat = fs.lstatSync(source);
   if (stat.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(source), target);
   else if (stat.isDirectory()) {
@@ -18,9 +23,9 @@ function copy(source, target) {
 // A scope lock must be held by the caller. Include the ownership file in the
 // transaction so a crash between manager success and state publication rolls
 // back to one consistent state on the next prompt.
-export function recover(directory) {
+export function recover(directory: string): void {
   if (!exists(directory)) return;
-  const journal = readJSON(path.join(directory, "journal.json"), null);
+  const journal = readJSON<JournalEntry[] | null>(path.join(directory, "journal.json"), null);
   if (journal) {
     for (const entry of journal) {
       fs.rmSync(entry.target, { recursive: true, force: true });
@@ -33,9 +38,9 @@ export function recover(directory) {
   fs.rmSync(directory, { recursive: true, force: true });
 }
 
-export function transaction(directory, files, action) {
+export function transaction<T>(directory: string, files: readonly string[], action: () => T): T {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const journal = [];
+  const journal: JournalEntry[] = [];
   for (const [index, target] of [...new Set(files)].entries()) {
     const backup = exists(target) ? String(index) : null;
     if (backup !== null) copy(target, path.join(directory, backup));

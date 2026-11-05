@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "mkdir -p .scratch && bun build src/runtime.mjs --target=node --format=esm --minify --outfile=.scratch/runtime.mjs && mv .scratch/runtime.mjs lib/runtime.mjs"
+    "typecheck": "bun node_modules/typescript/bin/tsc --noEmit"
   },
-  "dependencies": {
-    "smol-toml": "1.9.1",
-    "yaml": "2.8.2"
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2"
   }
 }

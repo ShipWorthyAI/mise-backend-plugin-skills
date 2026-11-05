@@ -34,7 +34,7 @@ jobs:
       - name: Install the global manager and development tools
         run: |
           mise trust
-          mise use --global node@26.13.0 npm:skills@1.7.6
+          mise use --global bun@1.4.4 npm:skills@1.7.6
           mise install
           mise exec -- bun install --frozen-lockfile
       - run: mise run check

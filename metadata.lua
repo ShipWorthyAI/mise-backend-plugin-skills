@@ -5,5 +5,5 @@ PLUGIN = {
     author = "ShipWorthy AI",
     license = "MIT",
     homepage = "https://github.com/shipworthyai/mise-backend-plugin-skills",
-    depends = { "node" },
+    depends = { "bun" },
 }
