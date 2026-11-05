@@ -1,0 +1,40 @@
+amends "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Config.pkl"
+
+import "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Builtins.pkl"
+
+exclude = List("node_modules/**", "lib/runtime.mjs", ".scratch/**", ".mise/locks/**")
+fail_fast = false
+
+local checks: Mapping<String, Step | Group> = new Mapping {
+  ["selene"] = Builtins.selene
+  ["stylua"] = (Builtins.stylua) { depends = "selene" }
+  ["pkl"] = Builtins.pkl
+  ["pkl-format"] = (Builtins.pkl_format) { depends = "pkl" }
+  ["mise-format"] = Builtins.mise
+  ["oxlint"] = Builtins.ox_lint
+  ["oxfmt"] = (Builtins.oxfmt) {
+    depends = "oxlint"
+    exclude = List("mise.toml", "mise.lock")
+  }
+  ["shellcheck"] = Builtins.shellcheck
+  ["shfmt"] = Builtins.shfmt
+  ["zsh"] = new Step {
+    glob = List("**/*.zsh")
+    check = "for file in {{files}}; do zsh -fn -- \"$file\" || exit; done"
+  }
+}
+
+hooks {
+  ["check"] { steps = checks }
+  ["fix"] {
+    fix = true
+    stage = false
+    steps = checks
+  }
+  ["pre-commit"] {
+    fix = false
+    stage = false
+    stash = "none"
+    steps = checks
+  }
+}

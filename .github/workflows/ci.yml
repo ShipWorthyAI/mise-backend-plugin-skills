@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ubuntu:26.04@sha256:0e73b71479e7bc5f006bca872e25c3cd680dc052a0116f90d63ae363537db0dd
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare the fresh container
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends git ca-certificates curl libstdc++6 libatomic1 zsh jq xz-utils
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d
+        with:
+          version: 2026.10.23
+          install: false
+          cache: false
+      - name: Install the global manager and development tools
+        run: |
+          mise trust
+          mise use --global node@26.13.0 npm:skills@1.7.6
+          mise install
+          mise exec -- bun install --frozen-lockfile
+      - run: mise run check
+      - run: mise run test

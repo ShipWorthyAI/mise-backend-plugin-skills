@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { listVersions, install } from "../src/git.mjs";
+import { run, digestDirectory } from "../src/shared.mjs";
+import { transaction, recover } from "../src/transaction.mjs";
+import { verifiedTree } from "../src/migration.mjs";
+import { selectedAgents } from "../src/adapters/vercel.mjs";
+
+test("Git versions ignore unrelated commits and order equal/backward dates by ancestry", async (t) => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "skills-git-test-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const repository = path.join(fixture, "repository");
+  fs.mkdirSync(repository);
+  run("git", ["init", "-b", "main", repository]);
+  const previousCache = process.env.MISE_SKILLS_CACHE_DIR;
+  process.env.MISE_SKILLS_CACHE_DIR = path.join(fixture, "cache");
+  t.after(() => {
+    if (previousCache === undefined) delete process.env.MISE_SKILLS_CACHE_DIR;
+    else process.env.MISE_SKILLS_CACHE_DIR = previousCache;
+  });
+  const file = path.join(repository, "nested/different-folder/SKILL.md");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  function commit(content, date, target = file) {
+    fs.writeFileSync(
+      target,
+      target === file ? `---\nname: demo-skill\ndescription: Fixture\n---\n${content}\n` : content,
+    );
+    run("git", ["add", "."], { cwd: repository });
+    run(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-qm",
+        content,
+      ],
+      {
+        cwd: repository,
+        env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      },
+    );
+    return run("git", ["rev-parse", "HEAD"], { cwd: repository });
+  }
+  const first = commit("revision one", "2026-10-01T12:00:00Z");
+  const ctx = { tool: "fixture/repository/demo-skill", options: { repository_url: repository } };
+  const initial = await listVersions(ctx);
+  assert.equal(initial.versions.length, 1);
+  commit("unrelated", "2026-10-02T12:00:00Z", path.join(repository, "README.md"));
+  assert.deepEqual(await listVersions(ctx), initial);
+  commit("revision two", "2026-10-03T12:00:00Z");
+  const equalDate = commit("revision three", "2026-10-03T12:00:00Z");
+  const backward = commit("revision four", "2026-10-02T13:00:00Z");
+  const versions = (await listVersions(ctx)).versions;
+  assert.equal(versions.length, 4);
+  assert.match(versions[2].version, new RegExp(`^4\\.\\d+\\.0\\+g${equalDate}$`));
+  assert.match(versions[3].version, new RegExp(`^5\\.\\d+\\.0\\+g${backward}$`));
+  assert.equal(versions[3].created_at, "2026-10-02T13:00:00.000Z");
+  const destination = path.join(fixture, "install");
+  await install({ ...ctx, version: first, install_path: destination });
+  const metadata = JSON.parse(fs.readFileSync(path.join(destination, ".skills-install.json")));
+  assert.equal(metadata.commit, first);
+  assert.equal(metadata.skill_path, "nested/different-folder/SKILL.md");
+  assert.match(fs.readFileSync(path.join(metadata.source, "SKILL.md"), "utf8"), /revision one/);
+  assert.equal(metadata.digest, digestDirectory(metadata.source));
+  const verify = path.join(fixture, "verify");
+  fs.mkdirSync(verify);
+  const latestTree = run("git", ["rev-parse", `${backward}:nested/different-folder`], {
+    cwd: repository,
+  });
+  assert.equal(
+    verifiedTree(
+      { root: repository },
+      { skillPath: metadata.skill_path, skillFolderHash: latestTree },
+      metadata.source,
+      verify,
+    ),
+    metadata.tree,
+  );
+  await assert.rejects(
+    listVersions({ ...ctx, options: { ...ctx.options, cli: "unsupported/manager" } }),
+    /unsupported skills CLI/,
+  );
+  await assert.rejects(
+    listVersions({ ...ctx, tool: "fixture/repository/../escape" }),
+    /expected skills/,
+  );
+  fs.symlinkSync(path.join(fixture, "repository/README.md"), path.join(metadata.source, "outside"));
+  assert.throws(() => digestDirectory(metadata.source), /leaves its directory/);
+});
+
+test("a failed manager operation restores existing files and discards partial new files", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "skills-transaction-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = path.join(root, "owned/SKILL.md");
+  const created = path.join(root, "new-skill");
+  fs.mkdirSync(path.dirname(original));
+  fs.writeFileSync(original, "original");
+  const link = path.join(root, "agent-link");
+  fs.symlinkSync("owned", link);
+  const directory = path.join(root, "transaction");
+  assert.throws(
+    () =>
+      transaction(directory, [path.dirname(original), link, created], () => {
+        fs.writeFileSync(original, "partial overwrite");
+        fs.mkdirSync(created);
+        throw new Error("manager failed");
+      }),
+    /manager failed/,
+  );
+  assert.equal(fs.readFileSync(original, "utf8"), "original");
+  assert.equal(fs.existsSync(created), false);
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal(fs.readlinkSync(link), "owned");
+
+  fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, "saved"), "original");
+  fs.writeFileSync(
+    path.join(directory, "journal.json"),
+    JSON.stringify([{ target: original, backup: "saved" }]),
+  );
+  fs.writeFileSync(original, "interrupted overwrite");
+  recover(directory);
+  assert.equal(fs.readFileSync(original, "utf8"), "original");
+});
+
+test("empty explicit agent selection cannot fall back to unchecked manager autodetection", () => {
+  assert.throws(
+    () => selectedAgents({ global: false, root: "/unused" }, { agents: [] }),
+    /at least one registered agent/,
+  );
+});

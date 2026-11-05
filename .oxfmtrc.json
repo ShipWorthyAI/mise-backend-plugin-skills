@@ -1,0 +1,3 @@
+{
+  "ignorePatterns": ["lib/runtime.mjs", "node_modules/**", ".scratch/**", "mise.toml", "mise.lock"]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "mise-backend-plugin-skills",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p .scratch && bun build src/runtime.mjs --target=node --format=esm --minify --outfile=.scratch/runtime.mjs && mv .scratch/runtime.mjs lib/runtime.mjs"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1",
+    "yaml": "2.8.2"
+  }
+}

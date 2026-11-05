@@ -1,0 +1,7 @@
+globals:
+  PLUGIN:
+    property: full-write
+  RUNTIME.pluginDirPath:
+    property: read-only
+  RUNTIME.cacheDirPath:
+    property: read-only
