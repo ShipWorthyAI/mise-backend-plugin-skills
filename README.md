@@ -44,6 +44,8 @@ The backend prepares an immutable source revision in mise's cache. Native `posti
 
 Before the next interactive prompt, the shell hook resolves the committed global configuration and current project's configuration independently. It invokes Vercel Skills against prepared local files. Cached rollback, reuse in another project, and removal all use this same path. Unchanged prompts launch no mise, Bun, or Skills process.
 
+The fast path batches filesystem metadata checks through Zsh's built-in `zstat` and reuses reconciliation when moving within the same configuration context. Config and lock changes use nanosecond change times, with content checks on coarse filesystems. Prompt checks cover installation/link identities and `SKILL.md`; complete auxiliary-file content checks run during reconciliation and before changes. Cold reconciliation overlaps independent native mise queries while retaining per-scope locks.
+
 Headless commands and command chains do not display a prompt. Their agent-visible changes wait until reconciliation of the affected scope. For example, `mise unuse ... && claude` can start Claude before removal. No daemon runs, and no public companion executable is installed.
 
 Ownership records and recoverable transactions live under the mise state directory's `skills/` subdirectory, outside the source repository and disposable version cache. A failed or interrupted manager operation restores its previous files and ownership state, then retries on a later prompt. Foreign files, modified managed content, symlinked parents, and unapproved existing installations are rejected rather than overwritten.

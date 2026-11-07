@@ -7,7 +7,8 @@ import {
   readJSON,
   writeJSON,
   stateRoot,
-  mise,
+  miseAsync,
+  withGlobalToolCache,
   locked,
   within,
   isRecord,
@@ -39,7 +40,17 @@ const real = (file: string): string => {
 };
 export function configRoot(file: string): string {
   const full = path.resolve(file);
-  for (const segment of ["/.config/mise/", "/.mise/", "/conf.d/"]) {
+  const parent = path.dirname(full);
+  const filename = path.basename(full);
+  if (path.basename(parent) === ".config" && /^mise(?:\..+)?\.toml$/.test(filename))
+    return real(path.dirname(parent));
+  if (path.basename(parent) === "mise" && /^config(?:\..+)?\.toml$/.test(filename))
+    return real(
+      path.basename(path.dirname(parent)) === ".config"
+        ? path.dirname(path.dirname(parent))
+        : path.dirname(parent),
+    );
+  for (const segment of ["/.config/mise/", "/.mise/", "/mise/conf.d/", "/conf.d/"]) {
     const index = full.indexOf(segment);
     if (index !== -1) return real(full.slice(0, index));
   }
@@ -52,7 +63,7 @@ function globalRoots(): string[] {
   return [
     base,
     path.join(base, "conf.d"),
-    "/etc/mise",
+    process.env.MISE_SYSTEM_CONFIG_DIR || process.env.MISE_SYSTEM_DIR || "/etc/mise",
     process.env.MISE_GLOBAL_CONFIG_FILE,
     process.env.MISE_SYSTEM_CONFIG_FILE,
   ]
@@ -62,20 +73,20 @@ function globalRoots(): string[] {
 function isGlobal(file: string, roots: readonly string[]): boolean {
   return roots.some((root) => within(root, real(file)));
 }
-function nativeRecords(scope: Scope): NamedToolRecord[] {
+async function nativeRecords(scope: Scope): Promise<NamedToolRecord[]> {
   return records(
     JSON.parse(
-      mise(
+      await miseAsync(
         ["ls", "--current", "--json", scope.global ? "--global" : "--no-global"],
         scope.global ? "/" : scope.root,
       ),
     ) as NativeToolset,
   );
 }
-function desired(scope: Scope): Map<string, InstallManifest> {
+function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, InstallManifest> {
   const result = new Map<string, InstallManifest>();
   const configs = new Map<string, Record<string, unknown>>();
-  for (const record of nativeRecords(scope)) {
+  for (const record of native) {
     if (
       !record.tool.startsWith("skills:") ||
       (!scope.global && configRoot(record.source?.path || scope.root) !== scope.root)
@@ -136,49 +147,66 @@ function desired(scope: Scope): Map<string, InstallManifest> {
   }
   return result;
 }
-export async function reconcile(cwd: string): Promise<string[]> {
+async function finishScopes(actions: Promise<void>[]): Promise<void> {
+  const results = await Promise.allSettled(actions);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
+}
+async function reconcileCurrent(cwd: string): Promise<string[]> {
   cwd = real(cwd);
   const root = stateRoot();
   const states = path.join(root, "scopes");
   fs.mkdirSync(states, { recursive: true, mode: 0o700 });
-  const configs = JSON.parse(mise(["config", "ls", "--json"], cwd)) as NativeConfig[];
   const globals = globalRoots();
-  const localRoots = new Set(
-    configs
-      .filter((record) => !isGlobal(record.path, globals))
-      .map((record) => configRoot(record.path)),
-  );
+  const watches = new Set([`J\t${states}`]);
+  const knownScopes: ScopeState[] = [];
   for (const file of fs.readdirSync(states).filter((name) => name.endsWith(".json"))) {
     const state = readJSON<ScopeState>(path.join(states, file));
-    if (!state.global && within(state.root, cwd)) localRoots.add(state.root);
+    if (!state.global) {
+      knownScopes.push(state);
+      watches.add(`S\t${state.root}`);
+    }
   }
-  const scopes: Scope[] = [
-    { root: real(os.homedir()), global: true },
-    ...[...localRoots].sort().map((root) => ({ root, global: false })),
-  ];
-  const watches = new Set(configs.map((record) => `F\t${path.resolve(record.path)}`));
   const globalConfig =
     process.env.MISE_CONFIG_DIR ||
     path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "mise");
   watches.add(`F\t${path.join(globalConfig, "mise.lock")}`);
-  watches.add(`D\t${globalConfig}`);
-  watches.add(`D\t${path.join(globalConfig, "conf.d")}`);
-  const fragments = path.join(globalConfig, "conf.d");
-  if (exists(fragments))
-    for (const entry of fs.readdirSync(fragments))
-      if (fs.statSync(path.join(fragments, entry)).isDirectory())
-        watches.add(`D\t${path.join(fragments, entry)}`);
-  for (const scope of scopes) {
-    if (!exists(scope.root)) continue;
+  const systemConfig =
+    process.env.MISE_SYSTEM_CONFIG_DIR || process.env.MISE_SYSTEM_DIR || "/etc/mise";
+  for (const base of [globalConfig, systemConfig]) {
+    watches.add(`N\t${base}`);
+    const fragments = path.join(base, "conf.d");
+    watches.add(`N\t${fragments}`);
+    if (exists(fragments))
+      for (const entry of fs.readdirSync(fragments))
+        if (fs.statSync(path.join(fragments, entry)).isDirectory())
+          watches.add(`N\t${path.join(fragments, entry)}`);
+  }
+  for (const file of [
+    process.env.MISE_GLOBAL_CONFIG_FILE,
+    process.env.MISE_CONFIG_FILE,
+    process.env.MISE_SYSTEM_CONFIG_FILE,
+  ])
+    if (file) watches.add(`F\t${path.resolve(file)}`);
+  const reconcileScope = async (scope: Scope, ready?: Promise<NativeConfig[]>): Promise<void> => {
+    if (!exists(scope.root)) return;
     const stateFile = path.join(states, `${hash(`${scope.global}:${scope.root}`)}.json`);
-    await locked(`${stateFile}.lock`, () => {
+    await locked(`${stateFile}.lock`, async () => {
       const recovery = `${stateFile}.transaction`;
       recover(recovery);
+      // Each scope reads its toolset under its own lock. Different scopes can
+      // query mise concurrently without losing shadowed parent revisions.
+      const [native] = await Promise.all([nativeRecords(scope), ready]);
       const state = readJSON<ScopeState>(stateFile, { schema: 1, ...scope, skills: {} });
-      const requested = desired(scope);
+      const requested = desired(scope, native);
+      const unchanged = new Set<string>();
       // Validate every collision before doing any destructive operation.
-      for (const [name, manifest] of requested)
-        getAdapter(manifest.cli).validate(scope, manifest, state.skills[name]);
+      for (const [name, manifest] of requested) {
+        const adapter = getAdapter(manifest.cli);
+        // An adapter's unchanged result includes ownership validation. Reuse
+        // that result instead of hashing the same destinations a second time.
+        if (adapter.unchanged(scope, manifest, state.skills[name])) unchanged.add(name);
+        else adapter.validate(scope, manifest, state.skills[name]);
+      }
       for (const [name, old] of Object.entries(state.skills)) {
         if (requested.has(name)) continue;
         transaction(recovery, [...getAdapter(old.cli).effects(scope, old, old), stateFile], () => {
@@ -189,7 +217,7 @@ export async function reconcile(cwd: string): Promise<string[]> {
         console.error(`mise skills: removed ${name} (${scope.global ? "global" : scope.root})`);
       }
       for (const [name, manifest] of requested) {
-        if (getAdapter(manifest.cli).unchanged(scope, manifest, state.skills[name])) continue;
+        if (unchanged.has(name)) continue;
         transaction(
           recovery,
           [...getAdapter(manifest.cli).effects(scope, manifest, state.skills[name]), stateFile],
@@ -201,44 +229,55 @@ export async function reconcile(cwd: string): Promise<string[]> {
         console.error(`mise skills: installed ${name} (${scope.global ? "global" : scope.root})`);
       }
       if (!exists(stateFile)) writeJSON(stateFile, state);
+      if (!scope.global) watches.add(`S\t${scope.root}`);
       watches.add(`F\t${stateFile}`);
       watches.add(`F\t${path.join(scope.root, "mise.lock")}`);
       watches.add(`F\t${path.join(scope.root, "skills-lock.json")}`);
-      watches.add(`D\t${path.join(scope.root, ".agents/skills")}`);
-      for (const owned of Object.values(state.skills))
-        for (const target of Object.keys(owned.targets)) watches.add(`D\t${target}`);
+      watches.add(`N\t${path.join(scope.root, ".agents/skills")}`);
+      for (const owned of Object.values(state.skills)) {
+        // Prompt checks detect missing/replaced installations and entrypoints.
+        // Full auxiliary-file digests remain part of reconciliation preflight.
+        for (const target of Object.keys(owned.targets)) watches.add(`L\t${target}`);
+        watches.add(`F\t${path.join(scope.root, ".agents/skills", owned.skill, "SKILL.md")}`);
+      }
     });
-  }
+  };
+  const configsRequest = miseAsync(["config", "ls", "--json"], cwd).then(
+    (value) => JSON.parse(value) as NativeConfig[],
+  );
+  const globalWork = reconcileScope({ root: real(os.homedir()), global: true }, configsRequest);
+  const localWork = configsRequest.then(async (configs) => {
+    for (const config of configs) watches.add(`F\t${path.resolve(config.path)}`);
+    const localRoots = new Set(
+      configs
+        .filter((record) => !isGlobal(record.path, globals))
+        .map((record) => configRoot(record.path)),
+    );
+    for (const state of knownScopes) if (within(state.root, cwd)) localRoots.add(state.root);
+    await finishScopes(
+      [...localRoots].sort().map((root) => reconcileScope({ root, global: false })),
+    );
+  });
+  await finishScopes([globalWork, localWork]);
   // A headless use may precede entering a project. Its declarations, not the
   // event queue, determine ownership when that project is eventually entered.
   const pending = path.join(root, "pending");
   if (exists(pending))
     for (const file of fs.readdirSync(pending))
       if (file.startsWith("event.")) fs.unlinkSync(path.join(pending, file));
-  watches.add(`D\t${pending}`);
-  for (let parent = cwd; ; parent = path.dirname(parent)) {
-    for (const name of [
-      "mise.toml",
-      ".mise.toml",
-      "mise.local.toml",
-      ".mise.local.toml",
-      "mise.lock",
-    ])
-      watches.add(`F\t${path.join(parent, name)}`);
-    watches.add(`D\t${path.join(parent, ".mise")}`);
-    watches.add(`D\t${path.join(parent, ".config/mise")}`);
-    if (parent === path.dirname(parent)) break;
-  }
+  watches.add(`N\t${pending}`);
   for (const watch of [...watches].sort()) {
     if (watch.includes("\n") || watch.slice(2).includes("\t"))
       throw new Error("skill watch paths cannot contain tabs or newlines");
   }
   return [...watches].sort();
 }
+export const reconcile = (cwd: string): Promise<string[]> =>
+  withGlobalToolCache(() => reconcileCurrent(cwd));
 
-export async function adopt(_cwd: string, inventory: string): Promise<void> {
+async function adoptCurrent(_cwd: string, inventory: string): Promise<void> {
   const scope = { root: real(os.homedir()), global: true };
-  const requested = desired(scope);
+  const requested = desired(scope, await nativeRecords(scope));
   const { canonical, selectedAgents, snapshot, targets } = await import("./adapters/vercel.ts");
   const approved = readJSON<MigrationInventory>(inventory).skills;
   const stateFile = path.join(stateRoot(), "scopes", `${hash(`true:${scope.root}`)}.json`);
@@ -267,3 +306,5 @@ export async function adopt(_cwd: string, inventory: string): Promise<void> {
     writeJSON(stateFile, state);
   });
 }
+export const adopt = (cwd: string, inventory: string): Promise<void> =>
+  withGlobalToolCache(() => adoptCurrent(cwd, inventory));

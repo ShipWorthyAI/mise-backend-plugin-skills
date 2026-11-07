@@ -22,7 +22,10 @@ function execute(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Result {
 }
 function successful(argv: string[], cwd: string, env: NodeJS.ProcessEnv): string {
   const result = execute(argv, cwd, env);
-  if (result.status !== 0) throw new Error(`${argv.join(" ")}\n${result.stdout}\n${result.stderr}`);
+  if (result.status !== 0)
+    throw new Error(
+      `${argv.join(" ")}\nexit status: ${result.status}\n${result.stdout}\n${result.stderr}`,
+    );
   return result.stdout.trimEnd();
 }
 
@@ -80,6 +83,18 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
   const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
   const command = (args: string[], cwd: string): string =>
     successful([miseBinary, ...args], cwd, env);
+  const prompt = (cwd: string, statements: string[]): string =>
+    successful(
+      [
+        "zsh",
+        "-dfc",
+        [`source ${shellQuote(path.join(pluginRoot, "shell/activate.zsh"))}`, ...statements].join(
+          "\n",
+        ),
+      ],
+      cwd,
+      env,
+    );
   const runtime = (cwd: string): Result =>
     execute(
       [
@@ -144,8 +159,12 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       "home/.grok",
       "repository",
       "project-a/.claude",
+      "project-a/ordinary/nested",
       "project-b/.claude",
       "project-c/.claude",
+      "project-e/.claude",
+      "project-f/.claude",
+      "project-g/.claude",
       "bin",
       "bun-runtime/bin",
     ])
@@ -212,18 +231,49 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     revision(a, 1);
     command(["unuse", "--path", "./mise.toml", tool], a);
     revision(a, 1);
-    successful(
-      [
-        "zsh",
-        "-dfc",
-        'source "$1/shell/activate.zsh"; _mise_skills_precmd; before=$(wc -l < "$2/mise-calls"); _mise_skills_precmd; after=$(wc -l < "$2/mise-calls"); [[ $before == $after ]]',
-        "--",
-        pluginRoot,
-        root,
-      ],
-      a,
-      env,
-    );
+    const nested = path.join(a, "ordinary/nested");
+    const nestedDeclaration = (version: string): string =>
+      `[tools]\n${JSON.stringify(tool)} = ${JSON.stringify(version)}\n`;
+    const discoveryProjects = [
+      [project("e"), "mise/config.toml"],
+      [project("f"), ".config/mise.toml"],
+      [project("g"), ".mise/conf.d/module/mise.toml"],
+    ] as const;
+    for (const [directory, filename] of discoveryProjects) {
+      const file = path.join(directory, filename);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, nestedDeclaration(old));
+    }
+    prompt(a, [
+      "_mise_skills_precmd",
+      `before=$(wc -l < ${shellQuote(calls)})`,
+      "_mise_skills_precmd",
+      `[[ $before == $(wc -l < ${shellQuote(calls)}) ]] || exit 20`,
+      `builtin cd -- ${shellQuote(path.join(a, "ordinary"))}`,
+      "_mise_skills_precmd",
+      `[[ $before == $(wc -l < ${shellQuote(calls)}) ]] || exit 21`,
+      ...discoveryProjects.flatMap(([directory]) => [
+        `builtin cd -- ${shellQuote(directory)}`,
+        "_mise_skills_precmd",
+        "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 22",
+      ]),
+      `builtin cd -- ${shellQuote(nested)}`,
+      "_mise_skills_precmd",
+      `builtin printf %s ${shellQuote(nestedDeclaration(old))} > mise.toml`,
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 23",
+      `cp -p mise.toml ${shellQuote(path.join(root, "config-timestamp"))}`,
+      `builtin printf %s ${shellQuote(nestedDeclaration(newer))} > mise.toml`,
+      `touch -r ${shellQuote(path.join(root, "config-timestamp"))} mise.toml`,
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 2' ]] || exit 24",
+      `builtin cd -- ${shellQuote(path.join(a, "ordinary"))}`,
+      "_mise_skills_precmd",
+      `rm ${shellQuote(path.join(nested, "mise.toml"))}`,
+      `builtin cd -- ${shellQuote(nested)}`,
+      "_mise_skills_precmd",
+      "[[ ! -e .agents/skills/demo-skill ]] || exit 25",
+    ]);
     expect(fs.existsSync(path.join(a, ".agents/skills/demo-skill"))).toBe(false);
     expect(fs.existsSync(path.join(a, ".claude/skills/demo-skill"))).toBe(false);
     revision(b, 1);
@@ -246,6 +296,8 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     ) as { skills: Record<string, unknown> };
     expect(skillsLock.skills["demo-skill"]).toBeUndefined();
     revision(b, 2);
+    const olderVersion = `2026-10-01-12-00-01.g${old.slice(0, 6)}`;
+    command(["install", `${tool}@${olderVersion}`], c);
     use(c, "latest");
     command(["lock", tool], c);
     const selected = JSON.parse(
@@ -257,6 +309,25 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     );
     reconcile(c);
     revision(c, 2);
+    const currentLock = fs.readFileSync(path.join(c, "mise.lock"), "utf8");
+    const olderLock = currentLock.replace(
+      `version = "2026-10-01-12-00-02.g${newer.slice(0, 6)}"`,
+      `version = "${olderVersion}"`,
+    );
+    expect(olderLock).not.toBe(currentLock);
+    expect(olderLock.length).toBe(currentLock.length);
+    prompt(c, [
+      "_mise_skills_precmd",
+      `cp -p mise.lock ${shellQuote(path.join(root, "lock-timestamp"))}`,
+      `builtin printf %s ${shellQuote(olderLock)} > mise.lock`,
+      `touch -r ${shellQuote(path.join(root, "lock-timestamp"))} mise.lock`,
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 26",
+      `builtin printf %s ${shellQuote(currentLock)} > mise.lock`,
+      `touch -r ${shellQuote(path.join(root, "lock-timestamp"))} mise.lock`,
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 2' ]] || exit 27",
+    ]);
     commit(3);
     const outdated = JSON.parse(command(["outdated", "--no-global", "--json", tool], c)) as Record<
       string,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { InstalledToolRecord, NativeToolRecord } from "./types.ts";
 
 export const hash = (value: string | Uint8Array): string =>
@@ -66,9 +67,40 @@ export function run(command: string, args: readonly string[], options: RunOption
     );
   return stdout.trimEnd();
 }
+export async function runAsync(
+  command: string,
+  args: readonly string[],
+  options: RunOptions = {},
+): Promise<string> {
+  const child = Bun.spawn([command, ...args], {
+    cwd: options.cwd,
+    env: { ...process.env, MISE_NO_HOOKS: "1", ...options.env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [status, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if (status !== 0)
+    throw new Error(
+      `${path.basename(command)} ${args[0] || ""}: ${(stderr || stdout || `exit ${status}`).trim()}`,
+    );
+  return stdout.trimEnd();
+}
 export const mise = (args: readonly string[], cwd: string, offline = true): string =>
   run(process.env.MISE_BIN || "mise", args, { cwd, env: { MISE_OFFLINE: offline ? "1" : "0" } });
+export const miseAsync = (args: readonly string[], cwd: string, offline = true): Promise<string> =>
+  runAsync(process.env.MISE_BIN || "mise", args, {
+    cwd,
+    env: { MISE_OFFLINE: offline ? "1" : "0" },
+  });
+const globalTools = new AsyncLocalStorage<Map<string, InstalledToolRecord>>();
+export const withGlobalToolCache = <T>(action: () => T): T => globalTools.run(new Map(), action);
 export function globalTool(name: string): InstalledToolRecord {
+  const cached = globalTools.getStore()?.get(name);
+  if (cached) return cached;
   const records = JSON.parse(
     mise(["ls", "--global", "--current", "--json", name], "/"),
   ) as NativeToolRecord[];
@@ -78,6 +110,7 @@ export function globalTool(name: string): InstalledToolRecord {
   );
   if (!record)
     throw new Error(`skills requires ${name}: install it with mise in the global configuration`);
+  globalTools.getStore()?.set(name, record);
   return record;
 }
 export async function locked<T>(file: string, action: () => T | Promise<T>): Promise<T> {
