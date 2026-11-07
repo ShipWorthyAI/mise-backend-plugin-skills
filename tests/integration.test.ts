@@ -273,6 +273,27 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       `builtin cd -- ${shellQuote(nested)}`,
       "_mise_skills_precmd",
       "[[ ! -e .agents/skills/demo-skill ]] || exit 25",
+      "mkdir -p .mise/conf.d/new-module",
+      "_mise_skills_precmd",
+      "[[ ! -e .agents/skills/demo-skill ]] || exit 28",
+      `builtin printf %s ${shellQuote(nestedDeclaration(old))} > .mise/conf.d/new-module/mise.toml`,
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 29",
+      "rm .mise/conf.d/new-module/mise.toml",
+      "_mise_skills_precmd",
+      "[[ ! -e .agents/skills/demo-skill ]] || exit 30",
+      "typeset -gi _fixture_guard_injected=0",
+      "functions[_fixture_guard_prepare_original]=$functions[_mise_skills_guard_prepare]",
+      `_mise_skills_guard_prepare() { if (( ! _fixture_guard_injected )); then _fixture_guard_injected=1; mkdir -p mise/conf.d/raced-module; builtin printf %s ${shellQuote(nestedDeclaration(old))} > mise/conf.d/raced-module/mise.toml; fi; _fixture_guard_prepare_original "$@"; }`,
+      "_MISE_SKILLS_CONTEXT_DIRTY=1",
+      "_mise_skills_precmd",
+      "_mise_skills_precmd",
+      "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 32",
+      "functions[_mise_skills_guard_prepare]=$functions[_fixture_guard_prepare_original]",
+      "unfunction _fixture_guard_prepare_original",
+      "rm mise/conf.d/raced-module/mise.toml",
+      "_mise_skills_precmd",
+      "[[ ! -e .agents/skills/demo-skill ]] || exit 33",
     ]);
     expect(fs.existsSync(path.join(a, ".agents/skills/demo-skill"))).toBe(false);
     expect(fs.existsSync(path.join(a, ".claude/skills/demo-skill"))).toBe(false);
@@ -375,8 +396,18 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     fs.writeFileSync(path.join(foreign, "marker"), "foreign");
     const link = path.join(c, ".claude/skills/demo-skill");
     const originalLink = fs.readlinkSync(link);
-    fs.unlinkSync(link);
-    fs.symlinkSync(foreign, link);
+    const guardError = path.join(root, "guard-error.log");
+    fs.writeFileSync(guardError, "");
+    prompt(c, [
+      "_mise_skills_precmd",
+      `rm -- ${shellQuote(link)}`,
+      `ln -s -- ${shellQuote(foreign)} ${shellQuote(link)}`,
+      `_mise_skills_precmd 2> ${shellQuote(guardError)}`,
+    ]);
+    expect(fs.readFileSync(guardError, "utf8")).toContain(
+      "refusing modified or foreign skill destination",
+    );
+    expect(fs.readlinkSync(link)).toBe(foreign);
     expect(runtime(c).status).not.toBe(0);
     expect(fs.existsSync(path.join(foreign, "marker"))).toBe(true);
     revision(c, 3);
