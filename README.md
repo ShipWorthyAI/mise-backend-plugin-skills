@@ -48,6 +48,8 @@ Headless commands and command chains do not display a prompt. Their agent-visibl
 
 Ownership records and recoverable transactions live under the mise state directory's `skills/` subdirectory, outside the source repository and disposable version cache. A failed or interrupted manager operation restores its previous files and ownership state, then retries on a later prompt. Foreign files, modified managed content, symlinked parents, and unapproved existing installations are rejected rather than overwritten.
 
+Vercel's agent-filtered removal can leave the shared payload behind when another universal agent, such as Cursor, is detected. After Vercel removes the owned agent links, the adapter deletes only the verified owned payload and asks Vercel to clean its remaining lock entry. Both steps share the recovery transaction; the agent filter stays limited to the owned agents so unrelated agent files are preserved.
+
 ## Revisions and options
 
 The identifier is `skills:owner/repo/skill-name`; the declared frontmatter name resolves the actual skill directory. Explicit relative directory selectors also work. Versions use `<YYYY-MM-DD-HH-MM-SS>.g<6-character-hash>`, for example `2026-11-06-13-50-32.g6eb6c7`. The date and time are the commit's UTC committer timestamp. The full SHA and directory tree hash remain in the installation's provenance. Unrelated repository commits do not create skill updates, and the full timestamp supplies mise's minimum-release-age policy.

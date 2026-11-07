@@ -197,7 +197,23 @@ export function add(scope: Scope, manifest: InstallManifest, previous?: OwnedSki
 }
 export function remove(scope: Scope, previous: OwnedSkill): void {
   preflight(scope, previous.skill, previous.agents, previous);
-  cli(scope, ["remove", previous.skill, "--agent", ...previous.agents, "--yes"]);
+  const args = ["remove", previous.skill, "--agent", ...previous.agents, "--yes"];
+  cli(scope, args);
+  const destination = canonical(scope, previous.skill);
+  for (const target of Object.keys(previous.targets))
+    if (target !== destination && exists(target))
+      throw new Error(`Skills did not remove ${target}`);
+  if (exists(destination)) {
+    const expected = previous.targets[destination];
+    if (!expected) throw new Error(`refusing unmanaged skill destination: ${destination}`);
+    checkSnapshot(destination, expected);
+    // Agent-filtered removal retains the shared payload when another detected
+    // universal agent exists, even without its own installation. Finish only
+    // our verified payload; widening --agent would delete foreign agent files.
+    fs.rmSync(destination, { recursive: true });
+    // Let Skills remove its lock-only entry after the shared payload is gone.
+    cli(scope, args);
+  }
   for (const target of Object.keys(previous.targets))
     if (exists(target)) throw new Error(`Skills did not remove ${target}`);
 }

@@ -230,11 +230,21 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     revision(path.join(root, "home"), 2);
     use(b, newer);
     reconcile(b);
+    const cursorSkill = path.join(root, "home/.cursor/skills/demo-skill");
+    fs.mkdirSync(cursorSkill, { recursive: true });
+    fs.writeFileSync(path.join(cursorSkill, "SKILL.md"), "Unmanaged Cursor skill");
     command(["unuse", "--global", tool], b);
     revision(path.join(root, "home"), 2);
     reconcile(b);
     expect(fs.existsSync(path.join(root, "home/.agents/skills/demo-skill"))).toBe(false);
     expect(fs.existsSync(path.join(root, "home/.claude/skills/demo-skill"))).toBe(false);
+    expect(fs.readFileSync(path.join(cursorSkill, "SKILL.md"), "utf8")).toBe(
+      "Unmanaged Cursor skill",
+    );
+    const skillsLock = JSON.parse(
+      fs.readFileSync(path.join(root, "xdg-state/skills/.skill-lock.json"), "utf8"),
+    ) as { skills: Record<string, unknown> };
+    expect(skillsLock.skills["demo-skill"]).toBeUndefined();
     revision(b, 2);
     use(c, "latest");
     command(["lock", tool], c);
