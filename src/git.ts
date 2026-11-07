@@ -112,15 +112,15 @@ export function discover(repository: Repository, revision: string): ResolvedSkil
     throw new Error(`unsafe skill name: ${selected.name}`);
   return { ...selected, commit };
 }
-export function orderedVersion(
+export function commitVersion(
   repository: Pick<Repository, "root">,
   commit: string,
 ): AvailableVersion {
-  const count = git(repository.root, ["rev-list", "--count", commit]);
   const timestamp = git(repository.root, ["show", "-s", "--format=%ct", commit]);
+  const createdAt = new Date(Number(timestamp) * 1000).toISOString();
   return {
-    version: `${count}.${timestamp}.0+g${commit}`,
-    created_at: new Date(Number(timestamp) * 1000).toISOString(),
+    version: `${createdAt.slice(0, 19).replace(/[T:]/g, "-")}.g${commit.slice(0, 6)}`,
+    created_at: createdAt,
   };
 }
 export async function listVersions(ctx: BackendRequest): Promise<{ versions: AvailableVersion[] }> {
@@ -128,7 +128,7 @@ export async function listVersions(ctx: BackendRequest): Promise<{ versions: Ava
     const skill = discover(repository, repository.branch);
     const indexFile = path.join(
       repository.root,
-      "skills-versions",
+      "skills-versions-datetime",
       `${hash(skill.directory)}.json`,
     );
     const cached = readJSON<Record<string, AvailableVersion>>(indexFile, {});
@@ -150,7 +150,7 @@ export async function listVersions(ctx: BackendRequest): Promise<{ versions: Ava
       } catch {
         continue;
       }
-      const version = (cached[commit] ??= orderedVersion(repository, commit));
+      const version = (cached[commit] ??= commitVersion(repository, commit));
       versions.push(version);
     }
     writeJSON(indexFile, cached);
@@ -160,9 +160,11 @@ export async function listVersions(ctx: BackendRequest): Promise<{ versions: Ava
 }
 export async function install(ctx: InstallRequest): Promise<Record<string, never>> {
   return repositoryFor(ctx, (repository) => {
-    const canonical = /^\d+\.\d+\.0\+g([0-9a-f]{40})$/.exec(ctx.version);
-    const requested = canonical?.[1] || ctx.version;
-    if (!/^[0-9a-f]{7,40}$/.test(requested))
+    const canonical = /^\d{4}(?:-\d{2}){5}\.g([0-9a-f]{6})$/.exec(ctx.version);
+    // Previously written lockfiles and explicit pins remain installable.
+    const legacy = /^(\d+)\.(\d+)\.0\+g([0-9a-f]{40})$/.exec(ctx.version);
+    const requested = canonical?.[1] || legacy?.[3] || ctx.version;
+    if (!/^[0-9a-f]{6,40}$/.test(requested))
       throw new Error(`expected a commit or resolved skills version, got ${ctx.version}`);
     let skill: ResolvedSkill;
     try {
@@ -172,9 +174,15 @@ export async function install(ctx: InstallRequest): Promise<Record<string, never
       git(repository.root, ["fetch", "origin", requested]);
       skill = discover(repository, requested);
     }
-    const version = orderedVersion(repository, skill.commit).version;
+    const version = commitVersion(repository, skill.commit).version;
     if (canonical && version !== ctx.version)
       throw new Error("revision does not match its canonical version");
+    if (
+      legacy &&
+      (legacy[1] !== git(repository.root, ["rev-list", "--count", skill.commit]) ||
+        legacy[2] !== git(repository.root, ["show", "-s", "--format=%ct", skill.commit]))
+    )
+      throw new Error("revision does not match its legacy version");
     fs.mkdirSync(ctx.install_path, { recursive: true });
     const source = path.join(ctx.install_path, "source");
     fs.mkdirSync(source, { recursive: true });

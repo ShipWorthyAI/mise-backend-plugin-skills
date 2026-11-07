@@ -50,7 +50,9 @@ Ownership records and recoverable transactions live under the mise state directo
 
 ## Revisions and options
 
-The identifier is `skills:owner/repo/skill-name`; the declared frontmatter name resolves the actual skill directory. Explicit relative directory selectors also work. Versions use `<ancestor-count>.<committer-unix-time>.0+g<full-SHA>` at the commit affecting that directory. Ancestry orders updates when dates tie or move backward; dates supply mise's minimum-release-age policy. Unrelated commits do not create updates. Rewritten Git history may require selecting an explicit commit.
+The identifier is `skills:owner/repo/skill-name`; the declared frontmatter name resolves the actual skill directory. Explicit relative directory selectors also work. Versions use `<YYYY-MM-DD-HH-MM-SS>.g<6-character-hash>`, for example `2026-11-06-13-50-32.g6eb6c7`. The date and time are the commit's UTC committer timestamp. The full SHA and directory tree hash remain in the installation's provenance. Unrelated repository commits do not create skill updates, and the full timestamp supplies mise's minimum-release-age policy.
+
+The backend returns revisions in mainline order. Mise compares version strings for `outdated` and `upgrade`, so same-second commits use the hash as a tie-breaker and backward-dated commits may be skipped. Select the newest mainline revision explicitly with `mise use 'skills:owner/repo/skill@latest'` in those cases. Full commit pins remain available. Older ancestry-based versions remain installable for existing pins and lockfiles.
 
 Keep `latest` in TOML and use mise's native lockfile to retain the selected revision. The Skills CLI's lockfile is runtime installation metadata, not the version authority. Never symlink that mutable runtime file into the configuration repository.
 

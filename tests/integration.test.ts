@@ -104,7 +104,7 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
   const use = (cwd: string, version: string): void => {
     command(["use", "--path", "./mise.toml", `${tool}@${version}`], cwd);
   };
-  const commit = (value: number): string => {
+  const commit = (value: number, date = `2026-10-01T12:00:0${value}Z`): string => {
     fs.mkdirSync(path.join(repository, "nested/different-folder"), { recursive: true });
     fs.writeFileSync(
       path.join(repository, "nested/different-folder/SKILL.md"),
@@ -129,8 +129,8 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       repository,
       {
         ...env,
-        GIT_AUTHOR_DATE: "2026-10-01T12:00:00Z",
-        GIT_COMMITTER_DATE: "2026-10-01T12:00:00Z",
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
       },
     );
     return successful(["git", "rev-parse", "HEAD"], repository, env);
@@ -238,6 +238,13 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     revision(b, 2);
     use(c, "latest");
     command(["lock", tool], c);
+    const selected = JSON.parse(
+      command(["ls", "--current", "--json", tool], c),
+    ) as NativeToolRecord[];
+    expect(selected[0]?.version).toBe(`2026-10-01-12-00-02.g${newer.slice(0, 6)}`);
+    expect(fs.readFileSync(path.join(c, "mise.lock"), "utf8")).toContain(
+      `version = "2026-10-01-12-00-02.g${newer.slice(0, 6)}"`,
+    );
     reconcile(c);
     revision(c, 2);
     commit(3);
@@ -322,6 +329,14 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       expect(status, stderr).toBe(0);
     }
     revision(c, 3);
+    commit(4, "2026-09-01T12:00:00Z");
+    const backwardOutdated = JSON.parse(
+      command(["outdated", "--no-global", "--json", tool], c),
+    ) as Record<string, unknown>;
+    expect(Object.hasOwn(backwardOutdated, tool)).toBe(false);
+    use(c, "latest");
+    reconcile(c);
+    revision(c, 4);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
