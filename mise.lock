@@ -6,6 +6,10 @@ lockfile_version = 3
 version = "0.32.0"
 backend = "aqua:Kampfkarren/selene/light"
 specifiers = ["0.32.0"]
+unsupported_platforms = [
+    "linux-arm64",
+    "linux-arm64-musl",
+]
 
 [tools."aqua:Kampfkarren/selene/light"."platforms.linux-x64"]
 checksum = "sha256:ee5b3050dfff782f5c624b5f5eec9f205098333e1f8f55b7977ef75e5c594b1a"
@@ -64,6 +68,10 @@ url_api = "https://api.github.com/repos/Kampfkarren/selene/releases/assets/60428
 version = "2.11.0"
 backend = "aqua:jdx/hk"
 specifiers = ["2.11.0"]
+unsupported_platforms = [
+    "macos-x64",
+    "macos-x64-baseline",
+]
 
 [tools."aqua:jdx/hk"."platforms.linux-arm64"]
 checksum = "sha256:49cbba44159c17a760319ccfcca0fe4a07fa716f217c157ea734923160b8acb9"
@@ -122,7 +130,7 @@ url_api = "https://api.github.com/repos/jdx/hk/releases/assets/698007111"
 [[tools.bun]]
 version = "1.4.4"
 backend = "core:bun"
-specifiers = ["latest"]
+specifiers = ["1.4.4"]
 
 [tools.bun."platforms.linux-arm64"]
 checksum = "sha256:baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e"

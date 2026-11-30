@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { repositoryFor } from "./git.ts";
+import { repositoryFor, discover } from "./git.ts";
 import { readJSON, writeJSON, run, digestDirectory, exists, errorMessage } from "./shared.ts";
 import { canonical, selectedAgents, agentRoot, targets, snapshot } from "./adapters/vercel.ts";
 
@@ -46,12 +46,17 @@ function equivalentTree(source: string, installed: string): boolean {
   return true;
 }
 
-export function verifiedTree(
+export interface VerifiedRevision {
+  tree: string;
+  commit?: string;
+}
+
+export function verifyInstalledSkill(
   repository: Pick<Repository, "root">,
-  entry: Pick<LegacySkill, "skillPath" | "skillFolderHash">,
+  entry: Pick<LegacySkill, "skillFolderHash" | "commit"> & { skillPath: string },
   installed: string,
   verify: string,
-): string {
+): VerifiedRevision {
   const content = fs.readFileSync(path.join(installed, "SKILL.md"));
   const blob = crypto
     .createHash("sha1")
@@ -59,6 +64,7 @@ export function verifiedTree(
     .update(content)
     .digest("hex");
   const directory = path.posix.dirname(entry.skillPath);
+  const treeSpec = directory === "." ? "" : directory;
   const candidates = new Set<string>();
   function check(tree: string): boolean {
     if (!/^[0-9a-f]{40}$/.test(tree) || candidates.has(tree)) return false;
@@ -77,36 +83,79 @@ export function verifiedTree(
     run("tar", ["-xf", archive, "-C", source]);
     return equivalentTree(source, installed);
   }
-  if (check(entry.skillFolderHash)) return entry.skillFolderHash;
-  for (const commit of git(repository, ["log", "--all", "--format=%H", "--", entry.skillPath])
-    .split("\n")
-    .filter(Boolean)) {
+  function checkCommit(commit: string): string | null {
+    if (!/^[0-9a-f]{40}$/.test(commit)) return null;
     let candidate: string;
     try {
       candidate = git(repository, ["rev-parse", `${commit}:${entry.skillPath}`]);
     } catch {
-      continue;
+      return null;
     }
-    if (candidate === blob) {
-      const tree = git(repository, [
-        "rev-parse",
-        `${commit}:${directory === "." ? "" : directory}`,
-      ]);
-      if (check(tree)) return tree;
+    if (candidate !== blob) return null;
+    let tree: string;
+    try {
+      tree = git(repository, ["rev-parse", `${commit}:${treeSpec}`]);
+    } catch {
+      return null;
+    }
+    return check(tree) ? tree : null;
+  }
+  if (entry.skillFolderHash && check(entry.skillFolderHash)) {
+    let commit: string | undefined;
+    if (entry.commit && /^[0-9a-f]{40}$/.test(entry.commit)) {
+      try {
+        if (git(repository, ["rev-parse", `${entry.commit}:${treeSpec}`]) === entry.skillFolderHash)
+          commit = entry.commit;
+      } catch {
+        // Ignore unreachable lock commit; the tree hash itself already verified.
+      }
+    }
+    return commit ? { tree: entry.skillFolderHash, commit } : { tree: entry.skillFolderHash };
+  }
+  if (entry.commit) {
+    const tree = checkCommit(entry.commit);
+    if (tree) return { tree, commit: entry.commit };
+  }
+  const paths = directory === "." ? [entry.skillPath] : [entry.skillPath, directory];
+  for (const target of paths) {
+    for (const commit of git(repository, ["log", "--all", "--format=%H", "--", target])
+      .split("\n")
+      .filter(Boolean)) {
+      const tree = checkCommit(commit);
+      if (tree) return { tree, commit };
     }
   }
   throw new Error("installed files do not match a reachable upstream skill revision");
+}
+
+export function verifiedTree(
+  repository: Pick<Repository, "root">,
+  entry: Pick<LegacySkill, "skillFolderHash" | "commit"> & { skillPath: string },
+  installed: string,
+  verify: string,
+): string {
+  return verifyInstalledSkill(repository, entry, installed, verify).tree;
 }
 
 // Explicit migration only: ordinary reconciliation never adopts foreign files.
 export async function prepareMigration(
   legacyFile: string,
   outputFile: string,
+  projectRoot?: string,
 ): Promise<MigrationInventory> {
   const legacy = readJSON<LegacyLock>(legacyFile);
-  const scope: Scope = { global: true, root: fs.realpathSync(os.homedir()) };
-  const inventory: MigrationInventory = { schema: 1, skills: {}, missing: [], errors: [] };
-  for (const [name, entry] of Object.entries(legacy.skills)) {
+  const scope: Scope = projectRoot
+    ? { global: false, root: fs.realpathSync(projectRoot) }
+    : { global: true, root: fs.realpathSync(os.homedir()) };
+  const inventory: MigrationInventory = {
+    schema: 1,
+    scope,
+    skills: {},
+    missing: [],
+    errors: [],
+  };
+  fs.mkdirSync(path.dirname(outputFile), { recursive: true, mode: 0o700 });
+  for (const [name, entry] of Object.entries(legacy.skills || {})) {
     if (entry.sourceType !== "github") {
       inventory.errors.push(`${name}: unsupported legacy source`);
       continue;
@@ -121,7 +170,14 @@ export async function prepareMigration(
       await repositoryFor({ tool: `${entry.source}/${name}` }, (repository) => {
         const verify = fs.mkdtempSync(path.join(path.dirname(outputFile), ".verify-"));
         try {
-          const tree = verifiedTree(repository, entry, canonical(scope, name), verify);
+          const skillPath =
+            entry.skillPath || discover(repository, entry.commit || repository.branch).file;
+          const verified = verifyInstalledSkill(
+            repository,
+            { ...entry, skillPath },
+            canonical(scope, name),
+            verify,
+          );
           const expected = digestDirectory(canonical(scope, name));
           const agents = selectedAgents(scope, { agents: null }).filter((agent) =>
             exists(path.join(agentRoot(scope, agent), name)),
@@ -141,15 +197,15 @@ export async function prepareMigration(
           }
           inventory.skills[name] = {
             repository: entry.source,
-            skill_path: entry.skillPath,
-            tree,
-            legacy_tree: entry.skillFolderHash,
+            skill_path: skillPath,
+            tree: verified.tree,
+            ...(entry.skillFolderHash ? { legacy_tree: entry.skillFolderHash } : {}),
+            ...(verified.commit ? { commit: verified.commit } : {}),
             agents,
             targets: recorded,
           };
-          console.error(
-            `verified existing skill: ${name}${tree !== entry.skillFolderHash ? " (stale lock metadata)" : ""}`,
-          );
+          const stale = Boolean(entry.skillFolderHash && verified.tree !== entry.skillFolderHash);
+          console.error(`verified existing skill: ${name}${stale ? " (stale lock metadata)" : ""}`);
         } finally {
           fs.rmSync(verify, { recursive: true, force: true });
         }

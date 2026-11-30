@@ -21,7 +21,7 @@ try {
   } else if (action === "adopt") {
     await adopt(process.cwd(), argument(3));
   } else if (action === "migration-inventory") {
-    await prepareMigration(argument(3), argument(4));
+    await prepareMigration(argument(3), argument(4), process.argv[5]);
   } else throw new Error("this is an internal mise skills hook, not a user command");
 } catch (error) {
   console.error(`mise skills: ${errorMessage(error)}`);

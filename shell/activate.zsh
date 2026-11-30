@@ -217,12 +217,13 @@ _mise_skills_precmd() {
 		if ((! _MISE_SKILLS_GUARD_READY && _mise_skills_guard_pass < 2)); then _mise_skills_precmd; fi
 		return 0
 	fi
-	(($+commands[mise] && $+commands[jq])) || return 0
+	(($+commands[mise])) || return 0
 	if [[ $_MISE_SKILLS_LAST_ENV != "$current_env" || $_MISE_SKILLS_SNAPSHOT != "$snapshot" || ! -x $_MISE_SKILLS_BUN ]]; then
-		bun_install=$(MISE_NO_HOOKS=1 MISE_OFFLINE=1 mise --quiet --cd / ls --global --current --json bun | jq -er 'map(select(.installed))[0].install_path') || {
-			print -u2 -- 'mise skills: no globally installed Bun runtime; run mise install bun'
+		bun_install=$(MISE_NO_HOOKS=1 MISE_OFFLINE=1 mise --quiet --cd / where bun 2>/dev/null) || bun_install=''
+		if [[ -z $bun_install || ! -x $bun_install/bin/bun ]]; then
+			print -u2 -- 'mise skills: no globally installed Bun runtime; run mise use --global bun'
 			return 0
-		}
+		fi
 		_MISE_SKILLS_BUN="$bun_install/bin/bun"
 	fi
 	output=$("$_MISE_SKILLS_BUN" --no-env-file --no-install "$_MISE_SKILLS_PLUGIN_ROOT/src/runtime.ts" reconcile "$PWD") || return 0
@@ -267,7 +268,7 @@ _mise_skills_precmd() {
 }
 
 autoload -Uz add-zsh-hook
-zmodload zsh/stat
+zmodload -F zsh/stat b:zstat
 add-zsh-hook -d precmd _mise_skills_precmd 2>/dev/null
 add-zsh-hook -d chpwd _mise_skills_chpwd 2>/dev/null
 add-zsh-hook chpwd _mise_skills_chpwd

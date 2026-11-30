@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { NativeToolRecord } from "../src/types.ts";
+import type { MigrationInventory, NativeToolRecord } from "../src/types.ts";
 
 const pluginRoot = path.resolve(import.meta.dir, "..");
 const decoder = new TextDecoder();
@@ -28,8 +28,18 @@ function successful(argv: string[], cwd: string, env: NodeJS.ProcessEnv): string
     );
   return result.stdout.trimEnd();
 }
-
-test("real mise and Skills preserve cached revisions, scopes, prompt removal, failures and retries", async () => {
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+function pathExists(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function resolveMiseAndSkills(): { miseBinary: string; skillsInstallPath: string } {
   const miseBinary = Bun.which("mise");
   if (!miseBinary) throw new Error("mise must be installed");
   const cliRecord = (
@@ -42,7 +52,73 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     ) as NativeToolRecord[]
   ).find((record) => record.installed);
   if (!cliRecord?.install_path) throw new Error("install npm:skills globally before testing");
+  return { miseBinary, skillsInstallPath: cliRecord.install_path };
+}
+function resolveSkillsExecutable(skillsInstallPath: string): string {
+  const packageFile = path.join(skillsInstallPath, "node_modules/skills/package.json");
+  const metadata = JSON.parse(fs.readFileSync(packageFile, "utf8")) as {
+    bin?: string | Record<string, string>;
+  };
+  const entrypoint = typeof metadata.bin === "string" ? metadata.bin : metadata.bin?.skills;
+  if (!entrypoint)
+    throw new Error("the configured npm:skills installation has no Skills executable");
+  return fs.realpathSync(path.resolve(path.dirname(packageFile), entrypoint));
+}
+function createNoJqBin(root: string): string {
+  const dir = path.join(root, "no-jq-bin");
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of [
+    "sh",
+    "zsh",
+    "git",
+    "tar",
+    "mkdir",
+    "mktemp",
+    "rm",
+    "cp",
+    "touch",
+    "ln",
+    "wc",
+    "stat",
+    "env",
+    "dirname",
+    "basename",
+    "printf",
+  ]) {
+    const resolved = Bun.which(name);
+    if (resolved) fs.symlinkSync(resolved, path.join(dir, name));
+  }
+  return dir;
+}
+
+interface Fixture {
+  root: string;
+  home: string;
+  repository: string;
+  globalConfig: string;
+  bunInstall: string;
+  calls: string;
+  tool: string;
+  env: NodeJS.ProcessEnv;
+  miseBinary: string;
+  skillsInstallPath: string;
+  project: (name: string) => string;
+  command: (args: string[], cwd: string) => string;
+  prompt: (cwd: string, statements: string[], overrideEnv?: NodeJS.ProcessEnv) => string;
+  runtimeCommand: (args: string[], cwd: string) => Result;
+  runtime: (cwd: string) => Result;
+  reconcile: (cwd: string) => void;
+  content: (cwd: string) => string;
+  revision: (cwd: string, expected: number) => void;
+  use: (cwd: string, version: string) => void;
+  commit: (value: number, date?: string) => string;
+  cleanup: () => void;
+}
+
+function createFixture(directories: readonly string[]): Fixture {
+  const { miseBinary, skillsInstallPath } = resolveMiseAndSkills();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mise-skills-bun-"));
+  const home = path.join(root, "home");
   const repository = path.join(root, "repository");
   const project = (name: string): string => path.join(root, `project-${name}`);
   const globalConfig = path.join(root, "config/config.toml");
@@ -64,7 +140,7 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     MISE_USE_VERSIONS_HOST: "0",
     DISABLE_TELEMETRY: "1",
     DO_NOT_TRACK: "1",
-    MISE_SKILLS_FIXTURE_HOME: path.join(root, "home"),
+    MISE_SKILLS_FIXTURE_HOME: home,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `url.${repository}.insteadOf`,
     GIT_CONFIG_VALUE_0: "https://github.com/fixture/repository.git",
@@ -80,33 +156,39 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     "NODE_OPTIONS",
   ])
     delete env[key];
-  const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+  const zshBinary = Bun.which("zsh");
+  if (!zshBinary) throw new Error("zsh must be installed");
   const command = (args: string[], cwd: string): string =>
     successful([miseBinary, ...args], cwd, env);
-  const prompt = (cwd: string, statements: string[]): string =>
+  const prompt = (
+    cwd: string,
+    statements: string[],
+    overrideEnv: NodeJS.ProcessEnv = env,
+  ): string =>
     successful(
       [
-        "zsh",
+        zshBinary,
         "-dfc",
         [`source ${shellQuote(path.join(pluginRoot, "shell/activate.zsh"))}`, ...statements].join(
           "\n",
         ),
       ],
       cwd,
-      env,
+      overrideEnv,
     );
-  const runtime = (cwd: string): Result =>
+  const runtimeCommand = (args: string[], cwd: string): Result =>
     execute(
       [
         path.join(bunInstall, "bin/bun"),
-        "--no-env-file --no-install",
+        "--no-env-file",
+        "--no-install",
         path.join(pluginRoot, "src/runtime.ts"),
-        "reconcile",
-        cwd,
+        ...args,
       ],
       cwd,
       env,
     );
+  const runtime = (cwd: string): Result => runtimeCommand(["reconcile", cwd], cwd);
   const reconcile = (cwd: string): void => {
     const result = runtime(cwd);
     if (result.status) throw new Error(result.stderr || result.stdout);
@@ -152,24 +234,10 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
   };
 
   try {
-    for (const directory of [
-      "config",
-      "home/.codex",
-      "home/.claude",
-      "home/.grok",
-      "repository",
-      "project-a/.claude",
-      "project-a/ordinary/nested",
-      "project-b/.claude",
-      "project-c/.claude",
-      "project-e/.claude",
-      "project-f/.claude",
-      "project-g/.claude",
-      "bin",
-      "bun-runtime/bin",
-    ])
+    for (const directory of ["config", "repository", "bin", "bun-runtime/bin", ...directories])
       fs.mkdirSync(path.join(root, directory), { recursive: true });
     fs.writeFileSync(path.join(root, "system.toml"), "");
+    fs.writeFileSync(calls, "");
     fs.writeFileSync(
       path.join(root, "bin/mise"),
       `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shellQuote(calls)}\nexec ${shellQuote(miseBinary)} "$@"\n`,
@@ -189,16 +257,83 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       root,
       env,
     );
-    expect(isolatedHome).toBe(path.join(root, "home"));
+    expect(isolatedHome).toBe(home);
     fs.writeFileSync(
       globalConfig,
-      `[settings]\nexperimental = true\nlockfile = true\nfetch_remote_versions_cache = "0s"\n[plugins]\n"vfox-backend:skills" = ${JSON.stringify(pluginRoot)}\n[tools]\nbun = ${JSON.stringify(`path:${bunInstall}`)}\n"npm:skills" = ${JSON.stringify(`path:${cliRecord.install_path}`)}\n[hooks]\npostinstall = ${JSON.stringify(`sh ${shellQuote(path.join(pluginRoot, "shell/postinstall.sh"))}`)}\n`,
+      `[settings]\nexperimental = true\nlockfile = true\nfetch_remote_versions_cache = "0s"\n[plugins]\n"vfox-backend:skills" = ${JSON.stringify(pluginRoot)}\n[tools]\nbun = ${JSON.stringify(`path:${bunInstall}`)}\n"npm:skills" = ${JSON.stringify(`path:${skillsInstallPath}`)}\n[hooks]\npostinstall = ${JSON.stringify(`sh ${shellQuote(path.join(pluginRoot, "shell/postinstall.sh"))}`)}\n`,
     );
     successful(["git", "init", "-q", "-b", "main"], repository, env);
+  } catch (error) {
+    fs.rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+
+  return {
+    root,
+    home,
+    repository,
+    globalConfig,
+    bunInstall,
+    calls,
+    tool,
+    env,
+    miseBinary,
+    skillsInstallPath,
+    project,
+    command,
+    prompt,
+    runtimeCommand,
+    runtime,
+    reconcile,
+    content,
+    revision,
+    use,
+    commit,
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test("real mise and Skills preserve cached revisions, scopes, prompt removal, failures and retries", async () => {
+  const fixture = createFixture([
+    "home/.codex",
+    "home/.claude",
+    "home/.grok",
+    "project-a/.claude",
+    "project-a/ordinary/nested",
+    "project-b/.claude",
+    "project-c/.claude",
+    "project-e/.claude",
+    "project-f/.claude",
+    "project-g/.claude",
+    "project-h/.claude",
+    "project-h/.roo",
+    "project-h/.windsurf",
+  ]);
+  const {
+    root,
+    home,
+    globalConfig,
+    bunInstall,
+    calls,
+    tool,
+    env,
+    skillsInstallPath,
+    project,
+    command,
+    prompt,
+    runtime,
+    reconcile,
+    revision,
+    use,
+    commit,
+  } = fixture;
+
+  try {
     const old = commit(1);
     const a = project("a"),
       b = project("b"),
-      c = project("c");
+      c = project("c"),
+      h = project("h");
     use(a, old);
     expect(fs.existsSync(path.join(a, ".agents/skills/demo-skill"))).toBe(false);
     expect(fs.readdirSync(path.join(root, "state/skills/pending")).length).toBeGreaterThan(0);
@@ -227,7 +362,7 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     revision(b, 1);
     command(["use", "--global", `${tool}@${newer}`], a);
     reconcile(a);
-    revision(path.join(root, "home"), 2);
+    revision(home, 2);
     revision(a, 1);
     command(["unuse", "--path", "./mise.toml", tool], a);
     revision(a, 1);
@@ -245,6 +380,7 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       fs.writeFileSync(file, nestedDeclaration(old));
     }
     prompt(a, [
+      '[[ $(whence -w stat) == "stat: command" && $(whence -w zstat) == "zstat: builtin" ]] || exit 19',
       "_mise_skills_precmd",
       `before=$(wc -l < ${shellQuote(calls)})`,
       "_mise_skills_precmd",
@@ -298,17 +434,99 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     expect(fs.existsSync(path.join(a, ".agents/skills/demo-skill"))).toBe(false);
     expect(fs.existsSync(path.join(a, ".claude/skills/demo-skill"))).toBe(false);
     revision(b, 1);
-    revision(path.join(root, "home"), 2);
+    revision(home, 2);
+
+    // Verify dangling symlink in global conf.d/ does not break reconciliation.
+    fs.mkdirSync(path.join(root, "config/conf.d"), { recursive: true });
+    fs.symlinkSync(
+      path.join(root, "nonexistent-conf-target"),
+      path.join(root, "config/conf.d/broken-link"),
+    );
+    expect(fs.lstatSync(path.join(root, "config/conf.d/broken-link")).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(root, "config/conf.d/broken-link"))).toBe(false);
+    const danglingResult = runtime(a);
+    expect(danglingResult.status, danglingResult.stderr).toBe(0);
+
+    // Verify _mise_skills_precmd reconciles without jq on PATH AND generalized linked-agent auto-detection.
+    const noJqBin = createNoJqBin(root);
+    const noJqPath = `${path.join(root, "bin")}:${noJqBin}`;
+    expect(Bun.which("jq", { PATH: noJqPath })).toBeNull();
+    use(h, old);
+    expect(pathExists(path.join(h, ".agents/skills/demo-skill"))).toBe(false);
+    prompt(
+      h,
+      [
+        "(( ! $+commands[jq] )) || exit 34",
+        '[[ $(whence -w stat) == "stat: command" && $(whence -w zstat) == "zstat: builtin" ]] || exit 35',
+        "_mise_skills_precmd",
+        "[[ $(<.agents/skills/demo-skill/SKILL.md) == *'Revision 1' ]] || exit 36",
+      ],
+      { ...env, PATH: noJqPath },
+    );
+    revision(h, 1);
+    const canonicalH = fs.realpathSync(path.join(h, ".agents/skills/demo-skill"));
+    for (const linkedDir of [".claude", ".roo", ".windsurf"]) {
+      const target = path.join(h, linkedDir, "skills/demo-skill");
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(target)).toBe(canonicalH);
+    }
+    command(["unuse", "--path", "./mise.toml", tool], h);
+    reconcile(h);
+    for (const target of [
+      ".agents/skills/demo-skill",
+      ".claude/skills/demo-skill",
+      ".roo/skills/demo-skill",
+      ".windsurf/skills/demo-skill",
+    ])
+      expect(pathExists(path.join(h, target))).toBe(false);
+
+    // Verify whitespace-padded agents = "codex, roo" works cleanly end-to-end.
+    command(
+      ["use", "--path", "./mise.toml", "--tool-option", "agents=codex, roo", `${tool}@${old}`],
+      h,
+    );
+    expect(fs.readFileSync(path.join(h, "mise.toml"), "utf8")).toContain('agents = "codex, roo"');
+    reconcile(h);
+    revision(h, 1);
+    expect(fs.lstatSync(path.join(h, ".roo/skills/demo-skill")).isSymbolicLink()).toBe(true);
+    expect(fs.realpathSync(path.join(h, ".roo/skills/demo-skill"))).toBe(
+      fs.realpathSync(path.join(h, ".agents/skills/demo-skill")),
+    );
+    expect(pathExists(path.join(h, ".claude/skills/demo-skill"))).toBe(false);
+    expect(pathExists(path.join(h, ".windsurf/skills/demo-skill"))).toBe(false);
+    command(["unuse", "--path", "./mise.toml", tool], h);
+    reconcile(h);
+    expect(pathExists(path.join(h, ".agents/skills/demo-skill"))).toBe(false);
+    expect(pathExists(path.join(h, ".roo/skills/demo-skill"))).toBe(false);
+
+    // Verify explicit empty agents = "" in mise.toml is rejected rather than falling back to autodetection.
+    fs.writeFileSync(
+      path.join(h, "mise.toml"),
+      `[tools]\n${JSON.stringify(tool)} = { version = ${JSON.stringify(old)}, agents = "" }\n`,
+    );
+    const emptyAgentsResult = runtime(h);
+    expect(emptyAgentsResult.status).not.toBe(0);
+    expect(emptyAgentsResult.stderr).toContain("at least one registered agent");
+    for (const target of [
+      ".agents/skills/demo-skill",
+      ".claude/skills/demo-skill",
+      ".roo/skills/demo-skill",
+      ".windsurf/skills/demo-skill",
+    ])
+      expect(pathExists(path.join(h, target))).toBe(false);
+    fs.unlinkSync(path.join(h, "mise.toml"));
+    reconcile(h);
+
     use(b, newer);
     reconcile(b);
-    const cursorSkill = path.join(root, "home/.cursor/skills/demo-skill");
+    const cursorSkill = path.join(home, ".cursor/skills/demo-skill");
     fs.mkdirSync(cursorSkill, { recursive: true });
     fs.writeFileSync(path.join(cursorSkill, "SKILL.md"), "Unmanaged Cursor skill");
     command(["unuse", "--global", tool], b);
-    revision(path.join(root, "home"), 2);
+    revision(home, 2);
     reconcile(b);
-    expect(fs.existsSync(path.join(root, "home/.agents/skills/demo-skill"))).toBe(false);
-    expect(fs.existsSync(path.join(root, "home/.claude/skills/demo-skill"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".agents/skills/demo-skill"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".claude/skills/demo-skill"))).toBe(false);
     expect(fs.readFileSync(path.join(cursorSkill, "SKILL.md"), "utf8")).toBe(
       "Unmanaged Cursor skill",
     );
@@ -377,7 +595,7 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     fs.writeFileSync(
       globalConfig,
       originalConfig.replace(
-        `path:${cliRecord.install_path}`,
+        `path:${skillsInstallPath}`,
         `path:${path.join(root, "failing-manager")}`,
       ),
     );
@@ -427,7 +645,8 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
       Bun.spawn(
         [
           path.join(bunInstall, "bin/bun"),
-          "--no-env-file --no-install",
+          "--no-env-file",
+          "--no-install",
           path.join(pluginRoot, "src/runtime.ts"),
           "reconcile",
           c,
@@ -450,6 +669,345 @@ test("real mise and Skills preserve cached revisions, scopes, prompt removal, fa
     reconcile(c);
     revision(c, 4);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fixture.cleanup();
+  }
+}, 120000);
+
+test("migrates existing global and project Vercel Skills installations end-to-end", () => {
+  const fixture = createFixture([
+    "home/.codex",
+    "home/.claude",
+    "home/.codeium/windsurf",
+    "project-migrate/.claude",
+    "project-migrate/.roo",
+  ]);
+  const {
+    root,
+    home,
+    repository,
+    bunInstall,
+    calls,
+    tool,
+    env,
+    skillsInstallPath,
+    project,
+    command,
+    prompt,
+    runtimeCommand,
+    runtime,
+    reconcile,
+    revision,
+    use,
+    commit,
+  } = fixture;
+
+  try {
+    const skillsExecutable = resolveSkillsExecutable(skillsInstallPath);
+    const old = commit(1);
+    const oldTree = successful(
+      ["git", "-C", repository, "rev-parse", `${old}:nested/different-folder`],
+      repository,
+      env,
+    );
+    const rev1Source = path.join(root, "rev1-source");
+    fs.mkdirSync(rev1Source, { recursive: true });
+    fs.copyFileSync(
+      path.join(repository, "nested/different-folder/SKILL.md"),
+      path.join(rev1Source, "SKILL.md"),
+    );
+    const newer = commit(2);
+
+    const runSkillsCli = (args: string[], cwd: string): string =>
+      successful(
+        [
+          path.join(bunInstall, "bin/bun"),
+          "--no-env-file",
+          "--no-install",
+          skillsExecutable,
+          ...args,
+        ],
+        cwd,
+        { ...env, CI: "1" },
+      );
+
+    // --- Global migration ---
+    runSkillsCli(
+      [
+        "add",
+        rev1Source,
+        "--skill",
+        "demo-skill",
+        "--agent",
+        "codex",
+        "claude-code",
+        "windsurf",
+        "--full-depth",
+        "--yes",
+        "--global",
+      ],
+      home,
+    );
+    revision(home, 1);
+    const globalCanonical = fs.realpathSync(path.join(home, ".agents/skills/demo-skill"));
+    for (const linkedPath of [".claude/skills/demo-skill", ".codeium/windsurf/skills/demo-skill"]) {
+      const target = path.join(home, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(target)).toBe(globalCanonical);
+    }
+
+    const globalLock = path.join(root, "xdg-state/skills/.skill-lock.json");
+    fs.mkdirSync(path.dirname(globalLock), { recursive: true });
+    fs.writeFileSync(
+      globalLock,
+      JSON.stringify(
+        {
+          version: 3,
+          skills: {
+            "demo-skill": {
+              source: "fixture/repository",
+              sourceType: "github",
+              skillPath: "nested/different-folder/SKILL.md",
+              skillFolderHash: oldTree,
+              commit: old,
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    command(["use", "--global", `${tool}@${old}`], root);
+    const globalRefused = runtime(root);
+    expect(globalRefused.status).not.toBe(0);
+    expect(globalRefused.stderr).toContain("refusing unmanaged skill destination");
+    revision(home, 1);
+    expect(fs.lstatSync(path.join(home, ".claude/skills/demo-skill")).isSymbolicLink()).toBe(true);
+    expect(
+      fs.lstatSync(path.join(home, ".codeium/windsurf/skills/demo-skill")).isSymbolicLink(),
+    ).toBe(true);
+
+    // Pause prompt reconciliation via migration-in-progress sentinel.
+    const sentinel = path.join(root, "state/skills/migration-in-progress");
+    fs.mkdirSync(path.dirname(sentinel), { recursive: true });
+    fs.writeFileSync(sentinel, "");
+    prompt(root, [
+      `before=$(wc -l < ${shellQuote(calls)})`,
+      "_mise_skills_precmd",
+      `[[ $before == $(wc -l < ${shellQuote(calls)}) ]] || exit 40`,
+    ]);
+
+    const globalInventoryFile = path.join(root, "state/skills/migration-inventory.json");
+    const globalInventoryRun = runtimeCommand(
+      ["migration-inventory", globalLock, globalInventoryFile],
+      root,
+    );
+    expect(globalInventoryRun.status, globalInventoryRun.stderr).toBe(0);
+    const globalInventory = JSON.parse(
+      fs.readFileSync(globalInventoryFile, "utf8"),
+    ) as MigrationInventory;
+    const realHome = fs.realpathSync(home);
+    expect(globalInventory.schema).toBe(1);
+    expect(globalInventory.scope).toEqual({ global: true, root: realHome });
+    expect(globalInventory.errors).toEqual([]);
+    expect(globalInventory.missing).toEqual([]);
+    const globalSkill = globalInventory.skills["demo-skill"];
+    expect(globalSkill).toBeDefined();
+    expect(globalSkill?.repository).toBe("fixture/repository");
+    expect(globalSkill?.skill_path).toBe("nested/different-folder/SKILL.md");
+    expect(globalSkill?.tree).toBe(oldTree);
+    expect(globalSkill?.legacy_tree).toBe(oldTree);
+    expect(globalSkill?.commit).toBe(old);
+    expect(globalSkill?.agents).toEqual(["codex", "claude-code", "windsurf"]);
+    expect(globalSkill?.targets[path.join(realHome, ".agents/skills/demo-skill")]).toBeDefined();
+    expect(globalSkill?.targets[path.join(realHome, ".claude/skills/demo-skill")]?.kind).toBe(
+      "link",
+    );
+    expect(
+      globalSkill?.targets[path.join(realHome, ".codeium/windsurf/skills/demo-skill")]?.kind,
+    ).toBe("link");
+
+    // Verify tamper protection on adopt.
+    const globalSkillFile = path.join(home, ".agents/skills/demo-skill/SKILL.md");
+    const originalGlobalSkill = fs.readFileSync(globalSkillFile, "utf8");
+    fs.writeFileSync(globalSkillFile, `${originalGlobalSkill}tampered\n`);
+    const tamperedAdopt = runtimeCommand(["adopt", globalInventoryFile], root);
+    expect(tamperedAdopt.status).not.toBe(0);
+    expect(tamperedAdopt.stderr).toContain("skill changed since migration backup");
+    fs.writeFileSync(globalSkillFile, originalGlobalSkill);
+
+    const globalAdopt = runtimeCommand(["adopt", globalInventoryFile], root);
+    expect(globalAdopt.status, globalAdopt.stderr).toBe(0);
+
+    // Remove sentinel and verify prompt reconciliation transitions ownership cleanly.
+    fs.unlinkSync(sentinel);
+    const precmdLog = path.join(root, "migration-precmd.log");
+    fs.writeFileSync(precmdLog, "");
+    prompt(root, [
+      `before=$(wc -l < ${shellQuote(calls)})`,
+      `_mise_skills_precmd 2> ${shellQuote(precmdLog)}`,
+      `(( $(wc -l < ${shellQuote(calls)}) > before )) || exit 41`,
+    ]);
+    expect(fs.readFileSync(precmdLog, "utf8")).toContain(
+      "mise skills: installed demo-skill (global)",
+    );
+    reconcile(root);
+    revision(home, 1);
+    for (const linkedPath of [".claude/skills/demo-skill", ".codeium/windsurf/skills/demo-skill"]) {
+      const target = path.join(home, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(target)).toBe(
+        fs.realpathSync(path.join(home, ".agents/skills/demo-skill")),
+      );
+    }
+
+    // Upgrade globally and verify links stay valid across claude-code and windsurf.
+    command(["use", "--global", `${tool}@${newer}`], root);
+    reconcile(root);
+    revision(home, 2);
+    for (const linkedPath of [".claude/skills/demo-skill", ".codeium/windsurf/skills/demo-skill"]) {
+      const target = path.join(home, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(target, "SKILL.md"), "utf8").trimEnd()).toContain(
+        "Revision 2",
+      );
+    }
+
+    // Remove globally and verify all targets are removed cleanly.
+    command(["unuse", "--global", tool], root);
+    reconcile(root);
+    for (const target of [
+      ".agents/skills/demo-skill",
+      ".claude/skills/demo-skill",
+      ".codeium/windsurf/skills/demo-skill",
+    ])
+      expect(pathExists(path.join(home, target))).toBe(false);
+
+    // --- Project migration ---
+    const migrateProject = project("migrate");
+    runSkillsCli(
+      [
+        "add",
+        rev1Source,
+        "--skill",
+        "demo-skill",
+        "--agent",
+        "codex",
+        "claude-code",
+        "roo",
+        "--full-depth",
+        "--yes",
+      ],
+      migrateProject,
+    );
+    revision(migrateProject, 1);
+    const projectCanonical = fs.realpathSync(
+      path.join(migrateProject, ".agents/skills/demo-skill"),
+    );
+    for (const linkedPath of [".claude/skills/demo-skill", ".roo/skills/demo-skill"]) {
+      const target = path.join(migrateProject, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(target)).toBe(projectCanonical);
+    }
+
+    const projectLock = path.join(migrateProject, "skills-lock.json");
+    fs.writeFileSync(
+      projectLock,
+      JSON.stringify(
+        {
+          version: 2,
+          skills: {
+            "demo-skill": {
+              source: "fixture/repository",
+              sourceType: "github",
+              computedHash: "0".repeat(64),
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    use(migrateProject, old);
+    const projectRefused = runtime(migrateProject);
+    expect(projectRefused.status).not.toBe(0);
+    expect(projectRefused.stderr).toContain("refusing unmanaged skill destination");
+    revision(migrateProject, 1);
+    expect(
+      fs.lstatSync(path.join(migrateProject, ".claude/skills/demo-skill")).isSymbolicLink(),
+    ).toBe(true);
+    expect(fs.lstatSync(path.join(migrateProject, ".roo/skills/demo-skill")).isSymbolicLink()).toBe(
+      true,
+    );
+
+    const projectInventoryFile = path.join(root, "state/skills/project-inventory.json");
+    const projectInventoryRun = runtimeCommand(
+      ["migration-inventory", projectLock, projectInventoryFile, migrateProject],
+      root,
+    );
+    expect(projectInventoryRun.status, projectInventoryRun.stderr).toBe(0);
+    const projectInventory = JSON.parse(
+      fs.readFileSync(projectInventoryFile, "utf8"),
+    ) as MigrationInventory;
+    const realProject = fs.realpathSync(migrateProject);
+    expect(projectInventory.schema).toBe(1);
+    expect(projectInventory.scope).toEqual({ global: false, root: realProject });
+    expect(projectInventory.errors).toEqual([]);
+    expect(projectInventory.missing).toEqual([]);
+    const projectSkill = projectInventory.skills["demo-skill"];
+    expect(projectSkill).toBeDefined();
+    expect(projectSkill?.repository).toBe("fixture/repository");
+    expect(projectSkill?.skill_path).toBe("nested/different-folder/SKILL.md");
+    expect(projectSkill?.tree).toBe(oldTree);
+    expect(projectSkill?.legacy_tree).toBeUndefined();
+    expect(projectSkill?.commit).toBe(old);
+    expect(projectSkill?.agents).toEqual(["codex", "claude-code", "roo"]);
+    expect(
+      projectSkill?.targets[path.join(realProject, ".agents/skills/demo-skill")],
+    ).toBeDefined();
+    expect(projectSkill?.targets[path.join(realProject, ".claude/skills/demo-skill")]?.kind).toBe(
+      "link",
+    );
+    expect(projectSkill?.targets[path.join(realProject, ".roo/skills/demo-skill")]?.kind).toBe(
+      "link",
+    );
+
+    const projectAdopt = runtimeCommand(["adopt", projectInventoryFile], root);
+    expect(projectAdopt.status, projectAdopt.stderr).toBe(0);
+
+    reconcile(migrateProject);
+    revision(migrateProject, 1);
+    for (const linkedPath of [".claude/skills/demo-skill", ".roo/skills/demo-skill"]) {
+      const target = path.join(migrateProject, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(target)).toBe(
+        fs.realpathSync(path.join(migrateProject, ".agents/skills/demo-skill")),
+      );
+    }
+
+    // Upgrade project to Revision 2 and verify across agents.
+    use(migrateProject, newer);
+    reconcile(migrateProject);
+    revision(migrateProject, 2);
+    for (const linkedPath of [".claude/skills/demo-skill", ".roo/skills/demo-skill"]) {
+      const target = path.join(migrateProject, linkedPath);
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(target, "SKILL.md"), "utf8").trimEnd()).toContain(
+        "Revision 2",
+      );
+    }
+
+    // Remove project skill and verify all targets are removed cleanly.
+    command(["unuse", "--path", "./mise.toml", tool], migrateProject);
+    reconcile(migrateProject);
+    for (const target of [
+      ".agents/skills/demo-skill",
+      ".claude/skills/demo-skill",
+      ".roo/skills/demo-skill",
+    ])
+      expect(pathExists(path.join(migrateProject, target))).toBe(false);
+  } finally {
+    fixture.cleanup();
   }
 }, 120000);

@@ -22,7 +22,29 @@ jobs:
       - name: Prepare the fresh container
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends git ca-certificates curl libstdc++6 libatomic1 zsh jq xz-utils
+          apt-get install --yes --no-install-recommends git ca-certificates curl libstdc++6 libatomic1 zsh xz-utils
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d
+        with:
+          version: 2026.10.23
+          install: false
+          cache: false
+      - name: Install the global manager and development tools
+        run: |
+          mise trust
+          mise install --locked
+          mise --cd / use --global bun@1.4.4 npm:skills@1.7.6
+          mise exec -- bun install --frozen-lockfile
+      - run: mise run check
+      - run: mise run test
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -34,8 +56,8 @@ jobs:
       - name: Install the global manager and development tools
         run: |
           mise trust
-          mise use --global bun@1.4.4 npm:skills@1.7.6
-          mise install
+          mise install --locked
+          mise --cd / use --global bun@1.4.4 npm:skills@1.7.6
           mise exec -- bun install --frozen-lockfile
       - run: mise run check
       - run: mise run test

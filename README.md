@@ -2,28 +2,69 @@
 
 Manage agent skills with `mise use`, `mise outdated`, `mise upgrade`, and `mise unuse`. Vercel Skills performs the installation and creates agent links; a Zsh prompt hook reconciles the saved mise configuration.
 
-Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-plugin-template). Requires mise 2026.10.23+, globally configured Bun 1.4.4+, Vercel Skills 1.7.6+, Git, jq, and Zsh on macOS arm64 or Ubuntu amd64.
+Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-plugin-template).
 
-## Local setup
+## Prerequisites
 
-- Install the runtime and manager: `mise use --global bun@1.4.4 npm:skills@1.7.6`.
-- Link this checkout: `mise plugins link skills ~/github.com/shipworthyai/mise-backend-plugin-skills`.
-- Initialize the global native lockfile after declaring skills: `mise lock --global`.
+- [mise](https://mise.jdx.dev/) 2026.10.23+
+- Bun 1.4.4+ configured in mise's global configuration
+- Vercel Skills (`npm:skills`) 1.7.6+ configured in mise's global configuration
+- Git
+- Zsh on macOS arm64 or Ubuntu amd64
 
-Register the backend and install event hook once in global mise configuration:
+`bun` and `npm:skills` must be configured in mise's global configuration (not only available on `PATH`), because the backend resolves both runtimes through `mise ls --global`.
+
+## Installation
+
+### 1. Install Bun and Vercel Skills globally
+
+```sh
+mise use --global bun@1.4.4 npm:skills@1.7.6
+```
+
+### 2. Install the backend plugin
+
+Install the plugin explicitly as `vfox-backend:skills` (passing only the URL would infer `backend-plugin-skills` instead of `skills`):
+
+```sh
+mise plugins install vfox-backend:skills 'https://github.com/ShipWorthyAI/mise-backend-plugin-skills#v0.1.0'
+```
+
+### 3. Register the backend, lockfile, and `postinstall` hook
+
+Add the plugin, lockfile setting, desired skills, and guarded `postinstall` hook to global mise configuration (`~/.config/mise/config.toml`). Each skill needs only its `[tools]` entry:
 
 ```toml
+[settings]
+lockfile = true
+
 [plugins]
-"vfox-backend:skills" = "~/github.com/shipworthyai/mise-backend-plugin-skills"
+"vfox-backend:skills" = "https://github.com/ShipWorthyAI/mise-backend-plugin-skills#v0.1.0"
 
 [tools]
 "skills:vercel-labs/agent-skills/vercel-react-best-practices" = "latest"
 
 [hooks]
-postinstall = 'sh "$HOME/github.com/shipworthyai/mise-backend-plugin-skills/shell/postinstall.sh"'
+postinstall = 'script="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/plugins/skills/shell/postinstall.sh"; [ -f "$script" ] && sh "$script"'
 ```
 
-Source `~/github.com/shipworthyai/mise-backend-plugin-skills/shell/activate.zsh` once after `mise activate zsh`. Lottfiles declares this through one native mise dotfile block. Each skill needs only its `[tools]` entry.
+### 4. Source the Zsh activation hook
+
+Add the guarded hook once after `eval "$(mise activate zsh)"` in `~/.zshrc` so fresh machines do not fail before the plugin is installed:
+
+```zsh
+_mise_skills_activate="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/plugins/skills/shell/activate.zsh"
+[[ -f "$_mise_skills_activate" ]] && source "$_mise_skills_activate"
+unset _mise_skills_activate
+```
+
+### 5. Initialize the global lockfile
+
+After declaring skills, generate the global native lockfile:
+
+```sh
+mise lock --global
+```
 
 ## Commands
 
@@ -36,7 +77,7 @@ Source `~/github.com/shipworthyai/mise-backend-plugin-skills/shell/activate.zsh`
 - Select only outdated skills from the native menu: `mise upgrade --interactive` (filter for `skills:` and select the desired entries).
 - Remove a project skill: `mise unuse skills:vercel-labs/agent-skills/vercel-react-best-practices`.
 
-Use `--global` for global use, upgrade, or outdated operations. Remove a global skill from the file that owns it, for example `mise unuse --path ~/.config/mise/conf.d/skills/mise.toml skills:vercel-labs/agent-skills/vercel-react-best-practices`.
+Use `--global` for global `use`, `upgrade`, or `outdated` operations. Remove a global skill from the file that owns it, for example `mise unuse --path ~/.config/mise/config.toml skills:vercel-labs/agent-skills/vercel-react-best-practices` (or the corresponding file under `~/.config/mise/conf.d/` when using split configuration files).
 
 ## When changes take effect
 
@@ -69,18 +110,83 @@ Keep `latest` in TOML and use mise's native lockfile to retain the selected revi
 
 `cli` defaults to `vercel-labs/skills`. The adapter registry currently ships that implementation; unsupported manager identifiers fail clearly. Additional managers can implement the same internal adapter interface without changing tool identifiers.
 
-Default agent targets are the universal Codex directory plus existing Claude Code and Grok configuration roots, preserving the lottfiles setup. Explicit agent targets are checked against the adapter's destination registry before invoking the manager. Registered additional targets include Cursor, OpenCode, Pi, Gemini CLI, GitHub Copilot, Amp, Cline, Roo Code, Kilo Code, Windsurf, Goose, and OpenHands. The registry supplies ownership checks; Vercel Skills creates and removes the links.
+Default agent targets are universal `.agents/skills` (via Codex) plus all registered linked agents whose configuration root exists (`claude-code`, `grok`, `roo`, `windsurf`, `goose`, and `openhands`). Explicit `agents` (a comma-separated string or array) are checked against the adapter's destination registry before invoking the manager and support all registered universal (`codex`, `cursor`, `opencode`, `pi`, `gemini-cli`, `github-copilot`, `amp`, `cline`, `kilo`) and linked (`claude-code`, `grok`, `roo`, `windsurf`, `goose`, `openhands`) targets. The registry supplies ownership checks; Vercel Skills creates and removes the links.
 
 `repository_url` optionally selects an alternate Git transport, including a local repository. Configure it in TOML before resolution. Git credentials and URL rewrites use standard Git configuration.
 
+## Migrating from Vercel Skills
+
+Ordinary reconciliation intentionally refuses unmanaged existing destinations (`refusing unmanaged skill destination`) rather than overwriting them. Existing Vercel Skills installations — both global (`~/.agents/.skill-lock.json` or `$XDG_STATE_HOME/skills/.skill-lock.json`) and project (`skills-lock.json`) — can be verified against upstream GitHub trees and adopted into mise state:
+
+1. Pause prompt reconciliation during cutover:
+
+   ```sh
+   skills_state="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/skills"
+   mkdir -p "$skills_state"
+   touch "$skills_state/migration-in-progress"
+   ```
+
+2. Generate and verify a migration inventory against upstream GitHub trees (ensure the Skills lockfile is a regular file, not a symlink):
+
+   ```sh
+   plugin_root="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/plugins/skills"
+   bun_bin="$(mise --cd / where bun)/bin/bun"
+   ```
+
+   For global scope:
+
+   ```sh
+   legacy_lock="${XDG_STATE_HOME:+$XDG_STATE_HOME/skills/.skill-lock.json}"
+   : "${legacy_lock:=$HOME/.agents/.skill-lock.json}"
+   "$bun_bin" --no-env-file --no-install "$plugin_root/src/runtime.ts" migration-inventory \
+     "$legacy_lock" \
+     "$skills_state/migration-inventory.json"
+   ```
+
+   For project scope (run from the project root):
+
+   ```sh
+   "$bun_bin" --no-env-file --no-install "$plugin_root/src/runtime.ts" migration-inventory \
+     ./skills-lock.json \
+     "$skills_state/project-inventory.json" \
+     "$PWD"
+   ```
+
+3. Declare the verified skills in global or project `mise.toml`, then prepare and lock them:
+
+   ```sh
+   mise install
+   mise lock # or: mise lock --global
+   ```
+
+4. Adopt verified ownership into mise skills state (the same `adopt` command works for both global and project inventories because the inventory records its scope):
+
+   ```sh
+   "$bun_bin" --no-env-file --no-install "$plugin_root/src/runtime.ts" adopt \
+     "$skills_state/migration-inventory.json"
+   ```
+
+   Replace the inventory path with `"$skills_state/project-inventory.json"` when adopting a project scope.
+
+5. Remove the sentinel, then let the next interactive prompt reconcile and transition the adopted skills cleanly under mise management:
+
+   ```sh
+   rm -f "$skills_state/migration-in-progress"
+   ```
+
+Modified files, foreign symlinks, or unsupported non-GitHub legacy sources fail verification clearly and are never overwritten.
+
+## Limitations and safety notes
+
+- Prompt reconciliation currently supports Zsh on macOS and Linux. Bash, Fish, and Windows shell hooks are not yet supported.
+- Safety checks intentionally reject symlinked parent agent directories (for example, `~/.claude` or `~/.agents` managed as symlinks by GNU Stow, chezmoi, or Home Manager) and agent configuration paths redirected outside `$HOME` via `CLAUDE_CONFIG_DIR`, `GROK_HOME`, or `XDG_CONFIG_HOME`.
+
 ## Development
 
-- Install the repository tools: `mise install`.
-- Install development dependencies: `bun install --frozen-lockfile`.
-- Check strict TypeScript types: `bun run typecheck`.
-- Run read-only checks: `mise run check`.
-- Apply supported repairs: `mise run fix`.
-- Run isolated Git, mise, Skills, and Zsh integration coverage: `mise run test`.
-- Install read-only Git hooks: `mise exec -- hk install --mise`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local plugin linking, test commands, and contribution guidelines.
 
-Lua targets 5.1 through hk's Selene and StyLua builtins. The lightweight Selene distribution uses the vendored upstream Lua 5.1 standard library; its license accompanies it. The TypeScript entrypoint runs directly on Bun, using its built-in YAML and TOML parsers. There are no runtime npm dependencies or generated JavaScript bundles. CI uses a fresh pinned Ubuntu 26.04 container, without host home/source mounts.
+Lua hooks target Lua 5.1 through `hk`'s Selene and StyLua builtins. The TypeScript runtime runs directly on Bun using its built-in YAML and TOML parsers, with no runtime npm dependencies or generated JavaScript bundles. CI runs checks and isolated integration tests on both Ubuntu amd64 and macOS arm64.
+
+## License
+
+MIT License ([LICENSE](LICENSE)). The vendored Lua 5.1 standard library definition ([lua51.yml](lua51.yml)) is licensed under MPL-2.0 ([THIRD-PARTY-LICENSES.selene.txt](THIRD-PARTY-LICENSES.selene.txt)).

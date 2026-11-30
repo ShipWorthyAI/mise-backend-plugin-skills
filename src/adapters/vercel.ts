@@ -68,7 +68,7 @@ export function selectedAgents(
   }
   if (previous?.agents?.length) return previous.agents;
   const agents = ["codex"];
-  for (const agent of ["claude-code", "grok"])
+  for (const agent of Object.keys(linked))
     if (exists(path.dirname(agentRoot(scope, agent)))) agents.push(agent);
   return agents;
 }

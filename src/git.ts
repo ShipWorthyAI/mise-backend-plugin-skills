@@ -23,6 +23,11 @@ import {
 
 const git = (repository: string, args: readonly string[]): string =>
   run("git", ["-C", repository, ...args]);
+export function parseAgents(value?: string | string[]): string[] | null {
+  if (value === undefined) return null;
+  const entries = Array.isArray(value) ? value : String(value).split(",");
+  return entries.map((agent) => agent.trim()).filter(Boolean);
+}
 function identifier(tool: string): { repository: string; selector: string } {
   const match = /^([\w.-]+)\/([\w.-]+)\/(.+)$/.exec(tool || "");
   const owner = match?.[1],
@@ -66,7 +71,7 @@ export async function repositoryFor<T>(
     );
     if (path.isAbsolute(url) || stamp.parent !== process.ppid) {
       git(root, ["fetch", "--prune", "origin"]);
-      const head = run("git", ["ls-remote", "--symref", url, "HEAD"]);
+      const head = run("git", ["ls-remote", "--symref", "--", url, "HEAD"]);
       const branch = /^ref: (refs\/heads\/[^\t\n]+)\tHEAD$/m.exec(head)?.[1];
       if (!branch) throw new Error(`cannot discover default branch of ${id.repository}`);
       writeJSON(path.join(root, "skills-fetch.json"), { parent: process.ppid, branch });
@@ -214,9 +219,7 @@ export async function install(ctx: InstallRequest): Promise<Record<string, never
       skill_path: skill.file,
       tree,
       cli: repository.options.cli || "vercel-labs/skills",
-      agents: repository.options.agents
-        ? String(repository.options.agents).split(",").filter(Boolean)
-        : null,
+      agents: parseAgents(repository.options.agents),
       source: directory,
       digest: digestDirectory(directory),
     };

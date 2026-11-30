@@ -12,8 +12,10 @@ import {
   locked,
   within,
   isRecord,
+  isErrorCode,
 } from "./shared.ts";
 import { getAdapter } from "./adapters/index.ts";
+import { parseAgents } from "./git.ts";
 import type {
   Scope,
   ScopeState,
@@ -133,11 +135,7 @@ function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, 
       }
     }
     manifest.cli = options.cli || "vercel-labs/skills";
-    manifest.agents = options.agents
-      ? (Array.isArray(options.agents) ? options.agents : String(options.agents).split(",")).filter(
-          Boolean,
-        )
-      : null;
+    manifest.agents = parseAgents(options.agents);
     if (result.has(manifest.skill))
       throw new Error(`multiple skills declare the name ${manifest.skill} in ${scope.root}`);
     getAdapter(manifest.cli);
@@ -176,10 +174,23 @@ async function reconcileCurrent(cwd: string): Promise<string[]> {
     watches.add(`N\t${base}`);
     const fragments = path.join(base, "conf.d");
     watches.add(`N\t${fragments}`);
-    if (exists(fragments))
-      for (const entry of fs.readdirSync(fragments))
-        if (fs.statSync(path.join(fragments, entry)).isDirectory())
-          watches.add(`N\t${path.join(fragments, entry)}`);
+    if (exists(fragments)) {
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(fragments);
+      } catch (error) {
+        if (isErrorCode(error, "ENOENT") || isErrorCode(error, "ENOTDIR")) entries = [];
+        else throw error;
+      }
+      for (const entry of entries) {
+        const target = path.join(fragments, entry);
+        try {
+          if (fs.statSync(target).isDirectory()) watches.add(`N\t${target}`);
+        } catch (error) {
+          if (!isErrorCode(error, "ENOENT")) throw error;
+        }
+      }
+    }
   }
   for (const file of [
     process.env.MISE_GLOBAL_CONFIG_FILE,
@@ -276,11 +287,18 @@ export const reconcile = (cwd: string): Promise<string[]> =>
   withGlobalToolCache(() => reconcileCurrent(cwd));
 
 async function adoptCurrent(_cwd: string, inventory: string): Promise<void> {
-  const scope = { root: real(os.homedir()), global: true };
+  const migration = readJSON<MigrationInventory>(inventory);
+  const scope: Scope = migration.scope
+    ? { global: Boolean(migration.scope.global), root: real(migration.scope.root) }
+    : { root: real(os.homedir()), global: true };
   const requested = desired(scope, await nativeRecords(scope));
   const { canonical, selectedAgents, snapshot, targets } = await import("./adapters/vercel.ts");
-  const approved = readJSON<MigrationInventory>(inventory).skills;
-  const stateFile = path.join(stateRoot(), "scopes", `${hash(`true:${scope.root}`)}.json`);
+  const approved = migration.skills;
+  const stateFile = path.join(
+    stateRoot(),
+    "scopes",
+    `${hash(`${scope.global}:${scope.root}`)}.json`,
+  );
   return locked(`${stateFile}.lock`, () => {
     const state = readJSON<ScopeState>(stateFile, { schema: 1, ...scope, skills: {} });
     for (const [name, manifest] of requested) {

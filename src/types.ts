@@ -1,7 +1,7 @@
 export interface BackendOptions {
   cli?: string;
   repository_url?: string;
-  agents?: string;
+  agents?: string | string[];
 }
 
 export interface BackendRequest {
@@ -125,19 +125,21 @@ export interface SourceOptions {
 export interface LegacySkill {
   source: string;
   sourceType: string;
-  skillPath: string;
-  skillFolderHash: string;
+  skillPath?: string;
+  skillFolderHash?: string;
+  commit?: string;
+  computedHash?: string;
 }
 
 export interface LegacyLock {
-  skills: Record<string, LegacySkill>;
+  skills?: Record<string, LegacySkill>;
 }
 
 export interface MigrationSkill {
   repository: string;
   skill_path: string;
   tree: string;
-  legacy_tree: string;
+  legacy_tree?: string;
   agents: string[];
   targets: Record<string, TargetSnapshot>;
   commit?: string;
@@ -145,6 +147,7 @@ export interface MigrationSkill {
 
 export interface MigrationInventory {
   schema: 1;
+  scope?: Scope;
   skills: Record<string, MigrationSkill>;
   missing: string[];
   errors: string[];

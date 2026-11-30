@@ -4,6 +4,6 @@ PLUGIN = {
     description = "Agent skills with native mise version management",
     author = "ShipWorthy AI",
     license = "MIT",
-    homepage = "https://github.com/shipworthyai/mise-backend-plugin-skills",
+    homepage = "https://github.com/ShipWorthyAI/mise-backend-plugin-skills",
     depends = { "bun" },
 }
