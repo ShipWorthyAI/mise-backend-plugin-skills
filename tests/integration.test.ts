@@ -911,11 +911,14 @@ test("migrates existing global and project Vercel Skills installations end-to-en
     }
 
     const projectLock = path.join(migrateProject, "skills-lock.json");
+    const projectLockVersion = fs.existsSync(projectLock)
+      ? ((JSON.parse(fs.readFileSync(projectLock, "utf8")) as { version?: number }).version ?? 1)
+      : 1;
     fs.writeFileSync(
       projectLock,
       JSON.stringify(
         {
-          version: 2,
+          version: projectLockVersion,
           skills: {
             "demo-skill": {
               source: "fixture/repository",
