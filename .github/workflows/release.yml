@@ -109,7 +109,8 @@ jobs:
           EOF
           git -C fixture-repo init -q -b main
           git -C fixture-repo add .
-          git -C fixture-repo -c user.name=CI -c user.email=ci@example.invalid -c commit.gpgsign=false commit -qm "initial"
+          GIT_AUTHOR_DATE="2026-10-01T12:00:00Z" GIT_COMMITTER_DATE="2026-10-01T12:00:00Z" \
+            git -C fixture-repo -c user.name=CI -c user.email=ci@example.invalid -c commit.gpgsign=false commit -qm "initial"
           mkdir -p fixture-project
           cat > fixture-project/mise.toml <<EOF
           [tools]
