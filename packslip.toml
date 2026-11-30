@@ -1,0 +1,10 @@
+# The plugin is a portable Lua, TypeScript, and Zsh payload.
+[[artifact]]
+path = "dist/mise-backend-plugin-skills.tar.gz"
+format = "tar.gz"
+portable = true
+bin = []
+
+[artifact.extensions.mise]
+plugin = "vfox"
+name = "skills"

@@ -12,11 +12,11 @@ Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-
 
 ## Quick Start
 
-1. Install global runtimes and the backend plugin:
+1. Install global runtimes and the backend plugin (signed via [Packslip](https://packslip.dev/)):
 
    ```sh
    mise use --global bun@1.4.5 npm:skills@1.7.6
-   mise plugins install vfox-backend:skills 'https://github.com/ShipWorthyAI/mise-backend-plugin-skills#v0.1.0'
+   mise plugins install vfox-backend:skills 'packslip:ShipWorthyAI/mise-backend-plugin-skills#0.1.1'
    ```
 
 2. Add the backend, lockfile setting, skills, and `postinstall` hook to `~/.config/mise/config.toml`:
@@ -26,7 +26,7 @@ Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-
    lockfile = true
    
    [plugins]
-   "vfox-backend:skills" = "https://github.com/ShipWorthyAI/mise-backend-plugin-skills#v0.1.0"
+   "vfox-backend:skills" = "packslip:ShipWorthyAI/mise-backend-plugin-skills#0.1.1"
    
    [tools]
    "skills:vercel-labs/agent-skills/vercel-react-best-practices" = "latest"
@@ -34,6 +34,8 @@ Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-
    [hooks]
    postinstall = 'script="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/plugins/skills/shell/postinstall.sh"; [ -f "$script" ] && sh "$script"'
    ```
+
+   _(Prefer a Git checkout instead? Use `"https://github.com/ShipWorthyAI/mise-backend-plugin-skills#v0.1.1"`.)_
 
 3. Source the Zsh hook in `~/.zshrc` (after `eval "$(mise activate zsh)"`) and lock your global skills:
 
