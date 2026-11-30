@@ -37,7 +37,7 @@ jobs:
         run: |
           mise trust
           mise install --locked
-          mise --cd / use --global bun@1.4.4 npm:skills@1.7.6
+          mise --cd / use --global bun@1.4.5 npm:skills@1.7.6
           mise exec -- bun install --frozen-lockfile
       - run: mise run check
       - run: mise run test
@@ -57,7 +57,7 @@ jobs:
         run: |
           mise trust
           mise install --locked
-          mise --cd / use --global bun@1.4.4 npm:skills@1.7.6
+          mise --cd / use --global bun@1.4.5 npm:skills@1.7.6
           mise exec -- bun install --frozen-lockfile
       - run: mise run check
       - run: mise run test

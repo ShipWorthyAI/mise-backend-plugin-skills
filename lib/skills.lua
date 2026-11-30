@@ -14,7 +14,7 @@ function M.run(action, ctx)
         end
     end
     if not bun then
-        error("skills requires global Bun: mise use --global bun@1.4.4")
+        error("skills requires global Bun: mise use --global bun@1.4.5")
     end
     local result = cmd.exec('"$SKILLS_BUN" --no-env-file --no-install "$SKILLS_RUNTIME" "$SKILLS_ACTION"', {
         env = {

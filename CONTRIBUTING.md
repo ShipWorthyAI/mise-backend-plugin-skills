@@ -3,10 +3,10 @@
 ## Prerequisites
 
 - [mise](https://mise.jdx.dev/) 2026.10.23+
-- Globally configured Bun 1.4.4+ and Vercel Skills 1.7.6+:
+- Globally configured Bun 1.4.5+ and Vercel Skills 1.7.6+:
 
   ```sh
-  mise use --global bun@1.4.4 npm:skills@1.7.6
+  mise use --global bun@1.4.5 npm:skills@1.7.6
   ```
 
 - Git and Zsh on macOS arm64 or Ubuntu amd64
