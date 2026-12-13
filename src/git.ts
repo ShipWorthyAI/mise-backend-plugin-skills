@@ -10,19 +10,10 @@ import type {
   InstallManifest,
 } from "./types.ts";
 import { getAdapter } from "./adapters/index.ts";
-import {
-  hash,
-  cacheRoot,
-  run,
-  locked,
-  readJSON,
-  writeJSON,
-  digestDirectory,
-  isRecord,
-} from "./shared.ts";
+import { hash, run, writeJSON, digestDirectory, isRecord } from "./shared.ts";
 
-const git = (repository: string, args: readonly string[]): string =>
-  run("git", ["-C", repository, ...args]);
+import { git, offline, readCache, withMirror } from "./mirror.ts";
+
 export function parseAgents(value?: string | string[]): string[] | null {
   if (value === undefined) return null;
   const entries = Array.isArray(value) ? value : String(value).split(",");
@@ -59,32 +50,13 @@ export async function repositoryFor<T>(
     )
   )
     throw new Error("unsupported repository URL");
-  const root = path.join(cacheRoot(), "repositories", hash(url));
-  return locked(`${root}.lock`, async () => {
-    fs.mkdirSync(path.dirname(root), { recursive: true });
-    if (!fs.existsSync(path.join(root, "HEAD")))
-      run("git", ["clone", "--mirror", "--filter=blob:none", "--", url, root]);
-    // Share a refresh across Lua invocations belonging to the same mise process.
-    const stamp = readJSON<{ parent?: number; branch?: string }>(
-      path.join(root, "skills-fetch.json"),
-      {},
-    );
-    if (path.isAbsolute(url) || stamp.parent !== process.ppid) {
-      git(root, ["fetch", "--prune", "origin"]);
-      const head = run("git", ["ls-remote", "--symref", "--", url, "HEAD"]);
-      const branch = /^ref: (refs\/heads\/[^\t\n]+)\tHEAD$/m.exec(head)?.[1];
-      if (!branch) throw new Error(`cannot discover default branch of ${id.repository}`);
-      writeJSON(path.join(root, "skills-fetch.json"), { parent: process.ppid, branch });
-    }
-    const { branch } = readJSON<{ branch: string }>(path.join(root, "skills-fetch.json"));
-    return action({ root, branch, ...id, options, url });
-  });
+  return withMirror(url, (mirror) => action({ ...mirror, ...id, options, url }));
 }
 export function discover(repository: Repository, revision: string): ResolvedSkill {
   const commit = git(repository.root, ["rev-parse", "--verify", `${revision}^{commit}`]);
-  const indexFile = path.join(repository.root, "skills-index", `${commit}.json`);
-  let candidates = readJSON<SkillDefinition[] | null>(indexFile, null);
-  if (!candidates) {
+  const indexFile = path.join(repository.cache, "skills-index", `${commit}.json`);
+  let candidates = readCache<SkillDefinition[] | null>(indexFile, null);
+  if (!Array.isArray(candidates)) {
     const files = git(repository.root, ["ls-tree", "-r", "--name-only", commit])
       .split("\n")
       .filter((file) => /(^|\/)SKILL\.md$/.test(file));
@@ -132,11 +104,11 @@ export async function listVersions(ctx: BackendRequest): Promise<{ versions: Ava
   return repositoryFor(ctx, (repository) => {
     const skill = discover(repository, repository.branch);
     const indexFile = path.join(
-      repository.root,
+      repository.cache,
       "skills-versions-datetime",
       `${hash(skill.directory)}.json`,
     );
-    const cached = readJSON<Record<string, AvailableVersion>>(indexFile, {});
+    const cached = readCache<Record<string, AvailableVersion> | null>(indexFile, null) ?? {};
     const commits = git(repository.root, [
       "log",
       "--first-parent",
@@ -175,7 +147,7 @@ export async function install(ctx: InstallRequest): Promise<Record<string, never
     try {
       skill = discover(repository, requested);
     } catch (error) {
-      if (!/^[0-9a-f]{40}$/.test(requested)) throw error;
+      if (offline() || !/^[0-9a-f]{40}$/.test(requested)) throw error;
       git(repository.root, ["fetch", "origin", requested]);
       skill = discover(repository, requested);
     }

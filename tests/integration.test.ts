@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { MigrationInventory, NativeToolRecord } from "../src/types.ts";
+import { digestDirectory } from "../src/shared.ts";
+import type { InstallManifest, MigrationInventory, NativeToolRecord } from "../src/types.ts";
 
 const pluginRoot = path.resolve(import.meta.dir, "..");
 const decoder = new TextDecoder();
@@ -149,6 +150,8 @@ function createFixture(directories: readonly string[]): Fixture {
   for (const key of [
     "MISE_ENV",
     "MISE_GLOBAL_CONFIG_ROOT",
+    "MISE_SKILLS_CACHE_DIR",
+    "MISE_TASK_CACHE_DIR",
     "CLAUDE_CONFIG_DIR",
     "GROK_HOME",
     "__MISE_SESSION",
@@ -292,6 +295,60 @@ function createFixture(directories: readonly string[]): Fixture {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test("mise cache prune preserves the Git mirror and locked skill revision", () => {
+  const fixture = createFixture(["project-prune/.claude"]);
+  const { root, env, command, tool, commit, use, reconcile, revision } = fixture;
+  const cwd = fixture.project("prune");
+  try {
+    const first = commit(1);
+    use(cwd, "latest");
+    command(["lock", tool], cwd);
+    reconcile(cwd);
+    revision(cwd, 1);
+    const lock = path.join(cwd, "mise.lock");
+    const pinned = fs.readFileSync(lock, "utf8");
+    expect(pinned).toContain(first.slice(0, 6));
+    const selected = JSON.parse(
+      command(["ls", "--current", "--json", tool], cwd),
+    ) as NativeToolRecord[];
+    const install = selected[0]?.install_path;
+    if (!install) throw new Error("missing skill installation");
+    const manifest = path.join(install, ".skills-install.json");
+    const original = fs.readFileSync(manifest, "utf8");
+    const installed = JSON.parse(original) as InstallManifest;
+    expect(installed.commit).toBe(first);
+
+    // Simulate a partial age sweep: HEAD and pack indexes remain recent.
+    const files = (pattern: string) =>
+      Array.from(new Bun.Glob(pattern).scanSync({ cwd: root, absolute: true }));
+    const [config] = files("{cache,state}/**/repositories/*/config");
+    if (!config) throw new Error("missing Git mirror");
+    const mirror = path.dirname(config);
+    successful(["git", "repack", "-ad"], mirror, env);
+    const packs = files("{cache,state}/**/repositories/*/objects/pack/*.pack");
+    const indexes = files("cache/**/skills-index/*.json");
+    expect(packs.length).toBeGreaterThan(0);
+    expect(indexes.length).toBeGreaterThan(0);
+    const old = new Date(Date.now() - 45 * 86400000);
+    for (const file of [config, ...packs, ...indexes]) fs.utimesSync(file, old, old);
+    env.MISE_CACHE_PRUNE_AGE = "30d";
+    command(["cache", "prune"], cwd);
+    for (const file of indexes) expect(fs.existsSync(file)).toBe(false);
+    for (const file of [config, ...packs]) expect(fs.existsSync(file)).toBe(true);
+    successful(["git", "fsck", "--connectivity-only"], mirror, env);
+
+    const newer = commit(2);
+    const outdated = JSON.parse(command(["outdated", "--no-global", "--json", tool], cwd));
+    expect(outdated[tool].latest).toContain(newer.slice(0, 6));
+    expect(fs.readFileSync(lock, "utf8")).toBe(pinned);
+    expect(fs.readFileSync(manifest, "utf8")).toBe(original);
+    expect(digestDirectory(installed.source)).toBe(installed.digest);
+    revision(cwd, 1);
+  } finally {
+    fixture.cleanup();
+  }
+}, 30000);
 
 test("real mise and Skills preserve cached revisions, scopes, prompt removal, failures and retries", async () => {
   const fixture = createFixture([

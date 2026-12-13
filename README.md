@@ -88,7 +88,9 @@ Tool identifiers use `skills:owner/repo/skill-name` (matching the skill's `SKILL
 
 ## How It Works
 
-- **Cached revisions, prompt-time sync**: `mise` prepares immutable Git revisions in its cache. Before the next interactive prompt (`precmd`), the Zsh hook reconciles committed global and project configs via Vercel Skills. Headless chains (e.g. `mise unuse ... && claude`) wait until the next prompt.
+- **Persistent mirrors**: The backend keeps bare Git mirrors and their locks in `skills/repositories/` under the mise state directory. Only rebuildable indexes and refresh metadata live in the mise cache. On first use it copies a valid legacy mirror, leaving the old cache to expire normally. It validates replacements under the repository lock before swapping them in. Failed clones leave the old mirror in place.
+- **Offline use**: With `MISE_OFFLINE=1`, the backend reads local revisions without fetching. A missing mirror or an object that was never downloaded requires an online retry. Cache pruning leaves installed skills and pins intact.
+- **Cached revisions, prompt-time sync**: `mise` prepares immutable Git revisions. Before the next interactive prompt (`precmd`), the Zsh hook reconciles committed global and project configs via Vercel Skills. Headless chains (e.g. `mise unuse ... && claude`) wait until the next prompt.
 - **Zero-cost idle prompts**: A Zsh `zstat` metadata guard caches directory and config state so unchanged prompts spawn no `mise`, Bun, or Skills processes.
 - **Safe by default**: Ownership records and journaled rollback transactions live under mise's state dir (`skills/`). Failed manager runs roll back automatically. Unmanaged existing files, modified managed files, symlinked parent dirs (e.g. Stow, chezmoi, Home Manager), and agent paths outside `$HOME` are rejected rather than overwritten.
 - **Shell & OS support**: Currently supports Zsh on macOS and Linux (no Bash, Fish, or Windows hook yet).
