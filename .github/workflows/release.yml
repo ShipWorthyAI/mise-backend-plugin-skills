@@ -73,7 +73,7 @@ jobs:
         with:
           name: plugin-release
           path: dist
-      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:
           version: 2026.10.23
           install: false
