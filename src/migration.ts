@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { git } from "./mirror.ts";
 import { repositoryFor, discover } from "./git.ts";
 import { readJSON, writeJSON, run, digestDirectory, exists, errorMessage } from "./shared.ts";
 import { canonical, selectedAgents, agentRoot, targets, snapshot } from "./adapters/vercel.ts";
@@ -20,8 +21,6 @@ const optionalPackaging = new Set([
   "rules/_sections.md",
   "rules/_template.md",
 ]);
-const git = (repository: Pick<Repository, "root">, args: readonly string[]): string =>
-  run("git", ["-C", repository.root, ...args]);
 
 function equivalentTree(source: string, installed: string): boolean {
   // Older registry packages omitted documentation and rule build templates.
@@ -71,7 +70,7 @@ export function verifyInstalledSkill(
     candidates.add(tree);
     let id: string;
     try {
-      id = git(repository, ["rev-parse", `${tree}:SKILL.md`]);
+      id = git(repository.root, ["rev-parse", `${tree}:SKILL.md`]);
     } catch {
       return false;
     }
@@ -79,7 +78,7 @@ export function verifyInstalledSkill(
     const source = path.join(verify, tree);
     fs.mkdirSync(source);
     const archive = path.join(verify, `${tree}.tar`);
-    git(repository, ["archive", "--format=tar", `--output=${archive}`, tree]);
+    git(repository.root, ["archive", "--format=tar", `--output=${archive}`, tree]);
     run("tar", ["-xf", archive, "-C", source]);
     return equivalentTree(source, installed);
   }
@@ -87,14 +86,14 @@ export function verifyInstalledSkill(
     if (!/^[0-9a-f]{40}$/.test(commit)) return null;
     let candidate: string;
     try {
-      candidate = git(repository, ["rev-parse", `${commit}:${entry.skillPath}`]);
+      candidate = git(repository.root, ["rev-parse", `${commit}:${entry.skillPath}`]);
     } catch {
       return null;
     }
     if (candidate !== blob) return null;
     let tree: string;
     try {
-      tree = git(repository, ["rev-parse", `${commit}:${treeSpec}`]);
+      tree = git(repository.root, ["rev-parse", `${commit}:${treeSpec}`]);
     } catch {
       return null;
     }
@@ -104,7 +103,10 @@ export function verifyInstalledSkill(
     let commit: string | undefined;
     if (entry.commit && /^[0-9a-f]{40}$/.test(entry.commit)) {
       try {
-        if (git(repository, ["rev-parse", `${entry.commit}:${treeSpec}`]) === entry.skillFolderHash)
+        if (
+          git(repository.root, ["rev-parse", `${entry.commit}:${treeSpec}`]) ===
+          entry.skillFolderHash
+        )
           commit = entry.commit;
       } catch {
         // Ignore unreachable lock commit; the tree hash itself already verified.
@@ -118,7 +120,7 @@ export function verifyInstalledSkill(
   }
   const paths = directory === "." ? [entry.skillPath] : [entry.skillPath, directory];
   for (const target of paths) {
-    for (const commit of git(repository, ["log", "--all", "--format=%H", "--", target])
+    for (const commit of git(repository.root, ["log", "--all", "--format=%H", "--", target])
       .split("\n")
       .filter(Boolean)) {
       const tree = checkCommit(commit);

@@ -8,6 +8,7 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
+import { withMirror } from "../src/mirror.ts";
 import { listVersions, install, parseAgents } from "../src/git.ts";
 import { run, digestDirectory, hash } from "../src/shared.ts";
 import { transaction, recover } from "../src/transaction.ts";
@@ -73,17 +74,143 @@ function createSkillRepository(root: string): {
   return { repository, commit };
 }
 
+function mirrorFixture() {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "skill-mirror-"));
+  cleanups.push(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const state = path.join(fixture, "state");
+  const cache = path.join(fixture, "cache");
+  setEnv({ MISE_STATE_DIR: state, MISE_SKILLS_CACHE_DIR: cache, MISE_OFFLINE: undefined });
+  const { repository, commit } = createSkillRepository(fixture);
+  const first = commit("first", "2026-10-01T12:00:00Z");
+  const id = hash(repository);
+  return {
+    first,
+    commit,
+    repository,
+    ctx: { tool: "fixture/repository/demo-skill", options: { repository_url: repository } },
+    mirror: path.join(state, "skills/repositories", id),
+    legacy: path.join(cache, "repositories", id),
+    destination: path.join(fixture, "install"),
+    cache,
+  };
+}
+
+test("an offline legacy mirror keeps the exact pin even after upstream rewrites history", async () => {
+  const { repository, first, ctx, mirror, legacy, destination, cache, commit } = mirrorFixture();
+  run("git", ["clone", "--mirror", repository, legacy]);
+  run("git", ["-C", repository, "update-ref", "-d", "refs/heads/main"]);
+  const next = commit("replacement history", "2026-10-03T12:00:00Z");
+  fs.renameSync(repository, repository + ".offline");
+  setEnv({ MISE_OFFLINE: "1" });
+  const version = "2026-10-01-12-00-00.g" + first.slice(0, 6);
+  await install({ ...ctx, version, install_path: destination });
+  fs.rmSync(cache, { recursive: true });
+  assert.equal(run("git", ["-C", mirror, "rev-parse", "HEAD"]), first);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(destination, ".skills-install.json"), "utf8"),
+  );
+  assert.equal(manifest.commit, first);
+  assert.equal(manifest.digest, digestDirectory(manifest.source));
+  assert.deepEqual(
+    (await listVersions(ctx)).versions.map((item) => item.version),
+    [version],
+  );
+  fs.renameSync(repository + ".offline", repository);
+  setEnv({ MISE_OFFLINE: "0" });
+  await install({ ...ctx, version, install_path: destination + "-after" });
+  assert.equal(run("git", ["-C", mirror, "rev-parse", "HEAD"]), next);
+  const pinned = JSON.parse(
+    fs.readFileSync(path.join(destination + "-after", ".skills-install.json"), "utf8"),
+  );
+  assert.equal(pinned.commit, first);
+  assert.equal(pinned.digest, manifest.digest);
+});
+
+test("a damaged mirror survives failed recovery and is repaired once for concurrent readers", async () => {
+  const { repository, ctx, mirror, destination, first, commit } = mirrorFixture();
+  const before = await listVersions(ctx);
+  const version = before.versions[0]!.version;
+  const config = path.join(mirror, "config");
+  fs.unlinkSync(config);
+  const head = fs.readFileSync(path.join(mirror, "HEAD"), "utf8");
+  fs.renameSync(repository, repository + ".offline");
+  await assert.rejects(listVersions(ctx), /clone/);
+  assert.equal(fs.readFileSync(path.join(mirror, "HEAD"), "utf8"), head);
+  assert.deepEqual(fs.readdirSync(path.dirname(mirror)), [path.basename(mirror)]);
+  fs.renameSync(repository + ".offline", repository);
+  commit("second", "2026-10-02T12:00:00Z");
+  const [a, b] = await Promise.all([listVersions(ctx), listVersions(ctx)]);
+  assert.deepEqual(a, b);
+  assert.equal(a.versions.length, 2);
+  assert.equal(run("git", ["-C", mirror, "config", "--local", "remote.origin.url"]), repository);
+  await install({ ...ctx, version, install_path: destination });
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(destination, ".skills-install.json"), "utf8"),
+  );
+  assert.equal(manifest.commit, first);
+  const inode = fs.statSync(mirror).ino;
+  fs.renameSync(repository, repository + ".offline");
+  await assert.rejects(listVersions(ctx), /fetch|Could not read|does not appear/);
+  assert.equal(fs.statSync(mirror).ino, inode);
+});
+
+test("cache deletion cannot release the state lock or expose a half-published repair", async () => {
+  const { ctx, repository, mirror, cache } = mirrorFixture();
+  const expected = await listVersions(ctx);
+  run("git", ["-C", mirror, "config", "--unset", "remote.origin.fetch"]);
+  let released = false;
+  let firstInode: number | undefined;
+  const first = withMirror(repository, async ({ root }) => {
+    firstInode = fs.statSync(root).ino;
+    fs.rmSync(cache, { recursive: true });
+    assert.ok(fs.existsSync(mirror + ".lock/owner.json"));
+    await Bun.sleep(100);
+    released = true;
+  });
+  const second = withMirror(repository, ({ root }) => {
+    assert.equal(released, true);
+    assert.equal(fs.statSync(root).ino, firstInode);
+  });
+  await Promise.all([first, second]);
+  assert.equal(run("git", ["-C", mirror, "config", "remote.origin.fetch"]), "+refs/*:refs/*");
+  fs.renameSync(mirror, mirror + ".previous");
+  setEnv({ MISE_OFFLINE: "true" });
+  assert.deepEqual(await listVersions(ctx), expected);
+  assert.equal(fs.statSync(mirror).ino, firstInode);
+  fs.unlinkSync(path.join(mirror, "config"));
+  await assert.rejects(listVersions(ctx), /offline/);
+  assert.equal(fs.statSync(mirror).ino, firstInode);
+});
+
+test("repairs incomplete packs and missing objects even when HEAD and origin remain", async () => {
+  const { ctx, mirror, commit, first } = mirrorFixture();
+  commit("second", "2026-10-02T12:00:00Z");
+  const expected = await listVersions(ctx);
+  const git = (...args: string[]) => run("git", ["-C", mirror, ...args]);
+  const tree = git("rev-parse", first + "^{tree}");
+  fs.unlinkSync(path.join(mirror, "objects", tree.slice(0, 2), tree.slice(2)));
+  assert.deepEqual(await listVersions(ctx), expected);
+  git("fsck", "--connectivity-only");
+  for (const suffix of [".idx", ".pack"]) {
+    git("repack", "-ad");
+    const dir = path.join(mirror, "objects/pack");
+    const file = fs.readdirSync(dir).find((name) => name.endsWith(suffix));
+    assert.ok(file);
+    fs.unlinkSync(path.join(dir, file));
+    assert.deepEqual(await listVersions(ctx), expected);
+    git("fsck", "--connectivity-only");
+  }
+});
+
 test("Git versions use UTC dates and short hashes while retaining mainline list order", async () => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "skills-git-test-"));
   cleanups.push(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const repository = path.join(fixture, "repository");
   fs.mkdirSync(repository);
   run("git", ["init", "-b", "main", repository]);
-  const previousCache = process.env.MISE_SKILLS_CACHE_DIR;
-  process.env.MISE_SKILLS_CACHE_DIR = path.join(fixture, "cache");
-  cleanups.push(() => {
-    if (previousCache === undefined) delete process.env.MISE_SKILLS_CACHE_DIR;
-    else process.env.MISE_SKILLS_CACHE_DIR = previousCache;
+  setEnv({
+    MISE_STATE_DIR: path.join(fixture, "state"),
+    MISE_SKILLS_CACHE_DIR: path.join(fixture, "cache"),
   });
   const file = path.join(repository, "nested/different-folder/SKILL.md");
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -125,7 +252,7 @@ test("Git versions use UTC dates and short hashes while retaining mainline list 
     version: `2026-11-06-13-50-32.g${first.slice(0, 6)}`,
     created_at: "2026-11-06T13:50:32.000Z",
   });
-  const repositoryCache = path.join(fixture, "cache/repositories");
+  const repositoryCache = path.join(fixture, "cache/indexes");
   const cachedRepository = path.join(repositoryCache, hash(repository));
   const legacyCache = path.join(cachedRepository, "skills-versions");
   fs.mkdirSync(legacyCache);
@@ -338,7 +465,10 @@ test("agents option parsing trims whitespace and rejects explicit empty strings"
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "skills-agents-install-test-"));
   cleanups.push(() => fs.rmSync(fixture, { recursive: true, force: true }));
   const { repository, commit } = createSkillRepository(fixture);
-  setEnv({ MISE_SKILLS_CACHE_DIR: path.join(fixture, "cache") });
+  setEnv({
+    MISE_STATE_DIR: path.join(fixture, "state"),
+    MISE_SKILLS_CACHE_DIR: path.join(fixture, "cache"),
+  });
   const rev = commit("revision one", "2026-11-06T12:00:00Z");
 
   const trimmedDest = path.join(fixture, "install-trimmed");
@@ -440,6 +570,7 @@ test("prepareMigration and verifiedTree support global lockfiles and project ski
   );
   const projectOutput = path.join(fixture, "nested/output/project/inventory.json");
   setEnv({
+    MISE_STATE_DIR: path.join(fixture, "state"),
     MISE_SKILLS_CACHE_DIR: path.join(fixture, "cache"),
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `url.${repository}.insteadOf`,

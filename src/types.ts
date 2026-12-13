@@ -15,6 +15,7 @@ export interface InstallRequest extends BackendRequest {
 }
 
 export interface Repository {
+  cache: string;
   root: string;
   branch: string;
   repository: string;
