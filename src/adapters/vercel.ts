@@ -220,6 +220,7 @@ export function remove(scope: Scope, previous: OwnedSkill): void {
 export function unchanged(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): boolean {
   if (
     !previous ||
+    previous.tool !== manifest.tool ||
     previous.commit !== manifest.commit ||
     previous.cli !== manifest.cli ||
     previous.payload_digest !== manifest.digest
@@ -231,7 +232,7 @@ export function unchanged(scope: Scope, manifest: InstallManifest, previous?: Ow
   return Object.keys(previous.targets).every(exists);
 }
 
-export function validate(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): void {
+export function validate(scope: Scope, manifest: EffectSelection, previous?: OwnedSkill): void {
   preflight(scope, manifest.skill, selectedAgents(scope, manifest, previous), previous);
 }
 

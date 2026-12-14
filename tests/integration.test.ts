@@ -1071,3 +1071,76 @@ test("migrates existing global and project Vercel Skills installations end-to-en
     fixture.cleanup();
   }
 }, 120000);
+
+test("one locked bundle reconciles siblings, exclusions, conflicts and removals", () => {
+  const f = createFixture(["project-bundle/.claude"]);
+  const cwd = f.project("bundle");
+  const config = path.join(cwd, "mise.toml");
+  const tool = "skills:fixture/repository/pstack";
+  const write = (options = "", extra = "") =>
+    fs.writeFileSync(
+      config,
+      `[tools]\n"${tool}" = { version = "latest", bundle = true${options} }\n${extra}`,
+    );
+  const member = (name: string, body: string) => {
+    const dir = path.join(f.repository, "pstack/skills", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Fixture\n---\n${body}\n`,
+    );
+  };
+  const file = (name: string) => path.join(cwd, ".agents/skills", name, "SKILL.md");
+  try {
+    member("alpha", "../beta/SKILL.md");
+    member("beta", "first");
+    member("demo-skill", "conflict");
+    f.commit(1);
+    write("", `"skills:fixture/repository/nested/different-folder" = "latest"\n`);
+    f.command(["install"], cwd);
+    expect(f.runtime(cwd).stderr).toContain("multiple skills declare the name demo-skill");
+    expect(pathExists(file("alpha"))).toBe(false);
+    write(', exclude = "demo-skill"');
+    f.reconcile(cwd);
+    expect(fs.readFileSync(file("alpha"), "utf8")).toContain("../beta/SKILL.md");
+    expect(fs.realpathSync(path.join(cwd, ".claude/skills/beta"))).toBe(
+      fs.realpathSync(path.dirname(file("beta"))),
+    );
+    expect(pathExists(file("demo-skill"))).toBe(false);
+    expect(fs.readFileSync(path.join(cwd, "mise.lock"), "utf8")).toContain(tool);
+    fs.rmSync(path.join(f.repository, "pstack/skills/alpha"), { recursive: true });
+    member("beta", "second");
+    member("gamma", "new");
+    f.commit(2);
+    f.command(["upgrade", tool], cwd);
+    // Make the final member fail capture after the first two changes succeeded.
+    const records = JSON.parse(
+      f.command(["ls", "--current", "--json", tool], cwd),
+    ) as NativeToolRecord[];
+    const payload = path.join(
+      records[0]?.install_path ?? "",
+      "source/pstack/skills/gamma/SKILL.md",
+    );
+    const original = fs.readFileSync(payload);
+    fs.appendFileSync(payload, "changed");
+    expect(f.runtime(cwd).stderr).toContain("unexpected content for gamma");
+    expect(pathExists(file("alpha"))).toBe(true);
+    expect(fs.readFileSync(file("beta"), "utf8")).toContain("first");
+    expect(pathExists(file("gamma"))).toBe(false);
+    fs.writeFileSync(payload, original);
+    f.reconcile(cwd);
+    expect(pathExists(file("alpha"))).toBe(false);
+    expect(fs.readFileSync(file("beta"), "utf8")).toContain("second");
+    expect(pathExists(file("gamma"))).toBe(true);
+    fs.writeFileSync(config, "[tools]\n");
+    fs.appendFileSync(file("gamma"), "local");
+    expect(f.runtime(cwd).stderr).toContain("refusing modified");
+    expect(pathExists(file("beta"))).toBe(true);
+    fs.copyFileSync(path.join(f.repository, "pstack/skills/gamma/SKILL.md"), file("gamma"));
+    f.reconcile(cwd);
+    expect(pathExists(file("beta"))).toBe(false);
+    expect(pathExists(file("gamma"))).toBe(false);
+  } finally {
+    f.cleanup();
+  }
+}, 60000);
