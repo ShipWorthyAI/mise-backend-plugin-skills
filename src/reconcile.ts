@@ -20,6 +20,7 @@ import type {
   Scope,
   ScopeState,
   InstallManifest,
+  BundleManifest,
   NativeToolset,
   NamedToolRecord,
   NativeConfig,
@@ -96,13 +97,13 @@ function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, 
       continue;
     if (!record.installed || !record.install_path)
       throw new Error(`${record.tool} is not prepared; run mise install`);
-    const manifest = readJSON<InstallManifest>(
+    const installation = readJSON<InstallManifest | BundleManifest>(
       path.join(record.install_path, ".skills-install.json"),
     );
     if (
-      manifest.schema !== 1 ||
-      `skills:${manifest.tool}` !== record.tool ||
-      manifest.version !== record.version
+      (installation.schema !== 1 && installation.schema !== 2) ||
+      `skills:${installation.tool}` !== record.tool ||
+      installation.version !== record.version
     )
       throw new Error(`invalid skill installation metadata: ${record.tool}`);
     // Manager/agent choices belong to the declaring scope, not to whichever
@@ -128,20 +129,36 @@ function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, 
           )
         )
           throw new Error(`invalid agent list for ${record.tool}`);
+        if (value.bundle !== undefined && typeof value.bundle !== "boolean")
+          throw new Error("bundle must be a boolean");
+        if (value.exclude !== undefined && (!value.bundle || typeof value.exclude !== "string"))
+          throw new Error("exclude requires a bundle and a comma-separated list");
         options = {
+          bundle: value.bundle,
+          exclude: value.exclude as string | undefined,
           cli: value.cli as string | undefined,
           agents: value.agents as string | string[] | undefined,
         };
       }
     }
-    manifest.cli = options.cli || "vercel-labs/skills";
-    manifest.agents = parseAgents(options.agents);
-    if (result.has(manifest.skill))
-      throw new Error(`multiple skills declare the name ${manifest.skill} in ${scope.root}`);
-    getAdapter(manifest.cli);
-    if (!exists(manifest.source))
-      throw new Error(`${record.tool} payload is missing; run mise install`);
-    result.set(manifest.skill, manifest);
+    if (Boolean(options.bundle) !== (installation.schema === 2))
+      throw new Error(`bundle mode changed for ${record.tool}; reinstall this revision`);
+    const members = installation.schema === 2 ? installation.members : [installation];
+    const excluded = new Set(options.exclude?.split(",").map((name) => name.trim()));
+    for (const name of excluded)
+      if (!members.some((member) => member.skill === name))
+        throw new Error(`unknown excluded skill ${name} in ${record.tool}`);
+    for (const manifest of members) {
+      if (excluded.has(manifest.skill)) continue;
+      manifest.cli = options.cli || "vercel-labs/skills";
+      manifest.agents = parseAgents(options.agents);
+      if (result.has(manifest.skill))
+        throw new Error(`multiple skills declare the name ${manifest.skill} in ${scope.root}`);
+      getAdapter(manifest.cli);
+      if (!exists(manifest.source))
+        throw new Error(`${record.tool} payload is missing; run mise install`);
+      result.set(manifest.skill, manifest);
+    }
   }
   return result;
 }
@@ -218,26 +235,31 @@ async function reconcileCurrent(cwd: string): Promise<string[]> {
         if (adapter.unchanged(scope, manifest, state.skills[name])) unchanged.add(name);
         else adapter.validate(scope, manifest, state.skills[name]);
       }
-      for (const [name, old] of Object.entries(state.skills)) {
-        if (requested.has(name)) continue;
-        transaction(recovery, [...getAdapter(old.cli).effects(scope, old, old), stateFile], () => {
-          getAdapter(old.cli).remove(scope, old);
-          delete state.skills[name];
+      const removals = Object.entries(state.skills).filter(([name]) => !requested.has(name));
+      const additions = [...requested].filter(([name]) => !unchanged.has(name));
+      // A bundle may add and drop siblings at the same revision. Journal the
+      // entire scope delta so a later manager failure cannot leave a mixed set.
+      if (removals.length || additions.length) {
+        const files = [stateFile];
+        for (const [, old] of removals) {
+          const adapter = getAdapter(old.cli);
+          adapter.validate(scope, old, old);
+          files.push(...adapter.effects(scope, old, old));
+        }
+        for (const [name, manifest] of additions)
+          files.push(...getAdapter(manifest.cli).effects(scope, manifest, state.skills[name]));
+        transaction(recovery, files, () => {
+          for (const [name, old] of removals) {
+            getAdapter(old.cli).remove(scope, old);
+            delete state.skills[name];
+          }
+          for (const [name, manifest] of additions)
+            state.skills[name] = getAdapter(manifest.cli).add(scope, manifest, state.skills[name]);
           writeJSON(stateFile, state);
         });
-        console.error(`mise skills: removed ${name} (${scope.global ? "global" : scope.root})`);
-      }
-      for (const [name, manifest] of requested) {
-        if (unchanged.has(name)) continue;
-        transaction(
-          recovery,
-          [...getAdapter(manifest.cli).effects(scope, manifest, state.skills[name]), stateFile],
-          () => {
-            state.skills[name] = getAdapter(manifest.cli).add(scope, manifest, state.skills[name]);
-            writeJSON(stateFile, state);
-          },
-        );
-        console.error(`mise skills: installed ${name} (${scope.global ? "global" : scope.root})`);
+        const label = scope.global ? "global" : scope.root;
+        for (const [name] of removals) console.error(`mise skills: removed ${name} (${label})`);
+        for (const [name] of additions) console.error(`mise skills: installed ${name} (${label})`);
       }
       if (!exists(stateFile)) writeJSON(stateFile, state);
       if (!scope.global) watches.add(`S\t${scope.root}`);

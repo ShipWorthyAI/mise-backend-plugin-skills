@@ -1,4 +1,5 @@
 export interface BackendOptions {
+  bundle?: boolean | string;
   cli?: string;
   repository_url?: string;
   agents?: string | string[];
@@ -56,6 +57,13 @@ export interface InstallManifest {
   digest: string;
 }
 
+export interface BundleManifest {
+  schema: 2;
+  tool: string;
+  version: string;
+  members: InstallManifest[];
+}
+
 export interface Scope {
   root: string;
   global: boolean;
@@ -90,7 +98,7 @@ export interface SkillAdapter {
   add(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): OwnedSkill;
   remove(scope: Scope, previous: OwnedSkill): void;
   unchanged(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): boolean;
-  validate(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): void;
+  validate(scope: Scope, manifest: EffectSelection, previous?: OwnedSkill): void;
   effects(scope: Scope, manifest: EffectSelection, previous?: OwnedSkill): string[];
 }
 
@@ -119,6 +127,8 @@ export interface NativeConfig {
 }
 
 export interface SourceOptions {
+  bundle?: boolean;
+  exclude?: string;
   cli?: string;
   agents?: string | string[];
 }

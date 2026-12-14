@@ -86,6 +86,19 @@ Tool identifiers use `skills:owner/repo/skill-name` (matching the skill's `SKILL
 - **Universal (`.agents/skills`)**: `codex`, `cursor`, `opencode`, `pi`, `gemini-cli`, `github-copilot`, `amp`, `cline`, `kilo`
 - **Linked (auto-detected when config root exists)**: `claude-code`, `grok`, `roo`, `windsurf`, `goose`, `openhands`
 
+## Skill bundles
+
+Use one mise tool for a plugin directory containing `skills/<name>/SKILL.md`. For example, add this to your project or global mise configuration to keep your existing `tdd` and `teach` skills alongside pstack.
+
+```toml
+[tools]
+"skills:cursor/plugins/pstack" = { version = "latest", bundle = true, exclude = "tdd,teach" }
+```
+
+Run `mise install` and return to the Zsh prompt. Use `mise upgrade skills:cursor/plugins/pstack` to update the project bundle. Mise tracks changes under `pstack/skills/` with one lock entry. Each member keeps its folder name so sibling references such as `../other/SKILL.md` work. The frontmatter name must match the folder. Files outside the skills directory, including plugin agents, hooks and automations, are not installed.
+
+Omit `exclude` to install every member. Exclusions are comma-separated names local to the declaring scope. A typo or a name that disappears upstream stops reconciliation until you update the list. Excluding a sibling can change which skill a relative reference loads. Duplicate names stop reconciliation before any changes. If a manager operation fails, all pending skill changes in that scope roll back together.
+
 ## How It Works
 
 - **Persistent mirrors**: The backend keeps bare Git mirrors and their locks in `skills/repositories/` under the mise state directory. Only rebuildable indexes and refresh metadata live in the mise cache. On first use it copies a valid legacy mirror, leaving the old cache to expire normally. It validates replacements under the repository lock before swapping them in. Failed clones leave the old mirror in place.
