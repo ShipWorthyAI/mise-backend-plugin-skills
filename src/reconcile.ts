@@ -15,6 +15,7 @@ import {
   isErrorCode,
 } from "./shared.ts";
 import { getAdapter } from "./adapters/index.ts";
+import { agentAllowlist } from "./adapters/vercel.ts";
 import { parseAgents } from "./git.ts";
 import type {
   Scope,
@@ -86,7 +87,11 @@ async function nativeRecords(scope: Scope): Promise<NamedToolRecord[]> {
     ) as NativeToolset,
   );
 }
-function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, InstallManifest> {
+function desired(
+  scope: Scope,
+  native: readonly NamedToolRecord[],
+  allowed: string[] | null,
+): Map<string, InstallManifest> {
   const result = new Map<string, InstallManifest>();
   const configs = new Map<string, Record<string, unknown>>();
   for (const record of native) {
@@ -148,10 +153,13 @@ function desired(scope: Scope, native: readonly NamedToolRecord[]): Map<string, 
     for (const name of excluded)
       if (!members.some((member) => member.skill === name))
         throw new Error(`unknown excluded skill ${name} in ${record.tool}`);
+    const agents = parseAgents(options.agents) ?? allowed;
+    if (allowed && agents?.some((agent) => !allowed.includes(agent)))
+      throw new Error(`${record.tool} requests an agent outside the global allowlist`);
     for (const manifest of members) {
       if (excluded.has(manifest.skill)) continue;
       manifest.cli = options.cli || "vercel-labs/skills";
-      manifest.agents = parseAgents(options.agents);
+      manifest.agents = agents;
       if (result.has(manifest.skill))
         throw new Error(`multiple skills declare the name ${manifest.skill} in ${scope.root}`);
       getAdapter(manifest.cli);
@@ -173,6 +181,7 @@ async function reconcileCurrent(cwd: string): Promise<string[]> {
   fs.mkdirSync(states, { recursive: true, mode: 0o700 });
   const globals = globalRoots();
   const watches = new Set([`J\t${states}`]);
+  const allowed = agentAllowlist(watches);
   const knownScopes: ScopeState[] = [];
   for (const file of fs.readdirSync(states).filter((name) => name.endsWith(".json"))) {
     const state = readJSON<ScopeState>(path.join(states, file));
@@ -225,7 +234,7 @@ async function reconcileCurrent(cwd: string): Promise<string[]> {
       // query mise concurrently without losing shadowed parent revisions.
       const [native] = await Promise.all([nativeRecords(scope), ready]);
       const state = readJSON<ScopeState>(stateFile, { schema: 1, ...scope, skills: {} });
-      const requested = desired(scope, native);
+      const requested = desired(scope, native, allowed);
       const unchanged = new Set<string>();
       // Validate every collision before doing any destructive operation.
       for (const [name, manifest] of requested) {
@@ -313,7 +322,8 @@ async function adoptCurrent(_cwd: string, inventory: string): Promise<void> {
   const scope: Scope = migration.scope
     ? { global: Boolean(migration.scope.global), root: real(migration.scope.root) }
     : { root: real(os.homedir()), global: true };
-  const requested = desired(scope, await nativeRecords(scope));
+  const allowed = agentAllowlist();
+  const requested = desired(scope, await nativeRecords(scope), allowed);
   const { canonical, selectedAgents, snapshot, targets } = await import("./adapters/vercel.ts");
   const approved = migration.skills;
   const stateFile = path.join(
@@ -329,6 +339,8 @@ async function adoptCurrent(_cwd: string, inventory: string): Promise<void> {
       if (!entry || entry.repository !== manifest.repository)
         throw new Error(`unapproved migration identity: ${name}`);
       const agents = entry.agents || selectedAgents(scope, manifest);
+      if (allowed && agents.some((agent) => !allowed.includes(agent)))
+        throw new Error(`migration for ${name} includes an agent outside the global allowlist`);
       const saved: Record<string, TargetSnapshot> = {};
       for (const target of targets(scope, name, agents))
         if (exists(target)) saved[target] = snapshot(target);

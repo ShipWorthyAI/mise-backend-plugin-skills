@@ -13,7 +13,14 @@ import crypto from "node:crypto";
 import { git } from "./mirror.ts";
 import { repositoryFor, discover } from "./git.ts";
 import { readJSON, writeJSON, run, digestDirectory, exists, errorMessage } from "./shared.ts";
-import { canonical, selectedAgents, agentRoot, targets, snapshot } from "./adapters/vercel.ts";
+import {
+  agentAllowlist,
+  canonical,
+  selectedAgents,
+  agentRoot,
+  targets,
+  snapshot,
+} from "./adapters/vercel.ts";
 
 const optionalPackaging = new Set([
   "README.md",
@@ -146,6 +153,7 @@ export async function prepareMigration(
   projectRoot?: string,
 ): Promise<MigrationInventory> {
   const legacy = readJSON<LegacyLock>(legacyFile);
+  const allowed = agentAllowlist();
   const scope: Scope = projectRoot
     ? { global: false, root: fs.realpathSync(projectRoot) }
     : { global: true, root: fs.realpathSync(os.homedir()) };
@@ -181,7 +189,7 @@ export async function prepareMigration(
             verify,
           );
           const expected = digestDirectory(canonical(scope, name));
-          const agents = selectedAgents(scope, { agents: null }).filter((agent) =>
+          const agents = selectedAgents(scope, { agents: allowed }).filter((agent) =>
             exists(path.join(agentRoot(scope, agent), name)),
           );
           const recorded: Record<string, TargetSnapshot> = {};

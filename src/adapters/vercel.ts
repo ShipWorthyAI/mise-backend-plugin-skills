@@ -10,7 +10,7 @@ import type {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { exists, globalTool, run, readJSON, digestDirectory, within } from "../shared.ts";
+import { exists, globalTool, run, readJSON, digestDirectory, within, isRecord } from "../shared.ts";
 
 // The manager creates the links. These paths let us check ownership before it
 // can replace anything. Universal agents share the canonical .agents directory.
@@ -33,6 +33,33 @@ const linked: Record<string, readonly [string, string?]> = {
   goose: [".goose"],
   openhands: [".openhands"],
 };
+
+// Read the user's policy independently of project-level Skills CLI overrides.
+export function agentAllowlist(watches?: Set<string>): string[] | null {
+  const base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  const files = ["config.yaml", "config.yml"].map((name) => path.join(base, "skills", name));
+  for (const file of files) watches?.add(`F\t${file}`);
+  const file = files.find(exists);
+  if (!file) return null;
+  const config: unknown = Bun.YAML.parse(fs.readFileSync(file, "utf8"));
+  if (!isRecord(config) || config.agents === undefined) return null;
+  const agents = config.agents;
+  if (!isRecord(agents)) throw new Error(`invalid agent allowlist in ${file}`);
+  if (agents.include === undefined) return null;
+  const { include, exclude = [] } = agents;
+  if (!Array.isArray(include) || !Array.isArray(exclude))
+    throw new Error(`invalid agent allowlist in ${file}`);
+  const allowed = [...new Set(include.filter((id) => !exclude.includes(id)))];
+  if (
+    !allowed.length ||
+    !allowed.every(
+      (id) => typeof id === "string" && (universal.has(id) || Object.hasOwn(linked, id)),
+    )
+  )
+    throw new Error(`invalid or empty agent allowlist in ${file}`);
+  return allowed;
+}
+
 export function canonical(scope: Scope, name: string): string {
   return path.join(scope.root, ".agents/skills", name);
 }
@@ -145,7 +172,13 @@ export function cli(scope: Scope, args: readonly string[]): string {
     [...process.execArgv, executable, ...args, ...(scope.global ? ["--global"] : [])],
     {
       cwd: scope.root,
-      env: { DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", CI: "1" },
+      env: {
+        DISABLE_TELEMETRY: "1",
+        DO_NOT_TRACK: "1",
+        CI: "1",
+        // Uninstall uses the preflighted ownership snapshot, even after policy changes.
+        ...(args[0] === "remove" && { SKILLS_NO_CONFIG: "1" }),
+      },
     },
   );
 }
@@ -176,12 +209,18 @@ export function capture(scope: Scope, manifest: InstallManifest, agents: string[
 export function add(scope: Scope, manifest: InstallManifest, previous?: OwnedSkill): OwnedSkill {
   const agents = selectedAgents(scope, manifest, previous);
   preflight(scope, manifest.skill, agents, previous);
-  if (previous && JSON.stringify(agents) !== JSON.stringify(previous.agents))
-    remove(scope, previous);
+  if (previous) {
+    // Retire only verified paths. Agent IDs can share the same canonical directory.
+    const keep = new Set(targets(scope, manifest.skill, agents));
+    for (const target of Object.keys(previous.targets))
+      if (!keep.has(target)) fs.rmSync(target, { recursive: true, force: true });
+  }
   const response = JSON.parse(
     cli(scope, [
       "add",
       manifest.source,
+      ...(!scope.global ? ["--project"] : []),
+      "--symlink",
       "--skill",
       manifest.skill,
       "--agent",
@@ -197,7 +236,10 @@ export function add(scope: Scope, manifest: InstallManifest, previous?: OwnedSki
 }
 export function remove(scope: Scope, previous: OwnedSkill): void {
   preflight(scope, previous.skill, previous.agents, previous);
-  const args = ["remove", previous.skill, "--agent", ...previous.agents, "--yes"];
+  // The CLI also removes native directories for universal agents. Only the
+  // shared directory is owned here, and Codex addresses that directory alone.
+  const agents = new Set(previous.agents.map((agent) => (universal.has(agent) ? "codex" : agent)));
+  const args = ["remove", previous.skill, "--agent", ...agents, "--yes"];
   cli(scope, args);
   const destination = canonical(scope, previous.skill);
   for (const target of Object.keys(previous.targets))

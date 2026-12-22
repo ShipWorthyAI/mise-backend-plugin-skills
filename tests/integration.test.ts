@@ -350,6 +350,67 @@ test("mise cache prune preserves the Git mirror and locked skill revision", () =
   }
 }, 30000);
 
+test("global agent allowlist retargets owned skills and bounds project overrides", () => {
+  const f = createFixture(["home/.roo", "project-policy/.roo", "xdg-config/skills"]);
+  const cwd = f.project("policy");
+  const policy = path.join(f.root, "xdg-config/skills/config.yaml");
+  const target = (root: string, agent: string) => path.join(root, agent, "skills/demo-skill");
+  try {
+    const version = f.commit(1);
+    f.use(cwd, version);
+    f.command(["use", "--global", `${f.tool}@${version}`], cwd);
+    f.reconcile(cwd);
+    const roo = target(f.home, ".roo");
+    const original = fs.readlinkSync(roo);
+    expect(fs.lstatSync(target(cwd, ".roo")).isSymbolicLink()).toBe(true);
+
+    fs.writeFileSync(policy, "scope: global\nagents:\n  include: [codex, claude-code, grok]\n");
+    fs.unlinkSync(roo);
+    fs.symlinkSync(f.repository, roo);
+    expect(f.runtime(cwd).stderr).toContain("refusing modified or foreign");
+    expect(fs.readlinkSync(roo)).toBe(f.repository);
+    fs.unlinkSync(roo);
+    fs.symlinkSync(original, roo);
+    f.reconcile(cwd);
+    for (const root of [f.home, cwd]) {
+      f.revision(root, 1);
+      expect(pathExists(target(root, ".roo"))).toBe(false);
+      const canonical = fs.realpathSync(target(root, ".agents"));
+      for (const agent of [".claude", ".grok"])
+        expect(fs.realpathSync(target(root, agent))).toBe(canonical);
+    }
+
+    fs.writeFileSync(path.join(cwd, "skills.config.yaml"), "agents:\n  include: [codex, roo]\n");
+    const select = (agents: string) =>
+      fs.writeFileSync(
+        path.join(cwd, "mise.toml"),
+        `[tools]\n"${f.tool}" = { version = "${version}", agents = "${agents}" }\n`,
+      );
+    select("codex,roo");
+    expect(f.runtime(cwd).stderr).toContain("allowlist");
+    expect(pathExists(target(cwd, ".roo"))).toBe(false);
+    select("codex");
+    f.reconcile(cwd);
+    f.revision(cwd, 1);
+    expect(pathExists(target(cwd, ".grok"))).toBe(false);
+    expect(pathExists(target(cwd, ".claude"))).toBe(false);
+    expect(pathExists(target(f.home, ".grok"))).toBe(true);
+
+    fs.unlinkSync(policy);
+    const alias = path.join(f.root, "xdg-config/skills/config.yml");
+    fs.writeFileSync(alias, "agents:\n  include: []\n");
+    expect(f.runtime(cwd).stderr).toContain("allowlist");
+    fs.writeFileSync(alias, "agents:\n  include: [codex]\n");
+    f.command(["unuse", "--global", f.tool], cwd);
+    f.reconcile(cwd);
+    for (const agent of [".agents", ".claude", ".grok"])
+      expect(pathExists(target(f.home, agent))).toBe(false);
+    f.revision(cwd, 1);
+  } finally {
+    f.cleanup();
+  }
+}, 30000);
+
 test("real mise and Skills preserve cached revisions, scopes, prompt removal, failures and retries", async () => {
   const fixture = createFixture([
     "home/.codex",

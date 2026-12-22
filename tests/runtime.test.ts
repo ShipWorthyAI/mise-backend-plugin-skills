@@ -570,6 +570,7 @@ test("prepareMigration and verifiedTree support global lockfiles and project ski
   );
   const projectOutput = path.join(fixture, "nested/output/project/inventory.json");
   setEnv({
+    XDG_CONFIG_HOME: path.join(fixture, "isolated-xdg"),
     MISE_STATE_DIR: path.join(fixture, "state"),
     MISE_SKILLS_CACHE_DIR: path.join(fixture, "cache"),
     GIT_CONFIG_COUNT: "1",

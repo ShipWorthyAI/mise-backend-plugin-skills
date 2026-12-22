@@ -75,11 +75,24 @@ Tool identifiers use `skills:owner/repo/skill-name` (matching the skill's `SKILL
 "skills:vercel-labs/agent-skills/vercel-react-best-practices" = { version = "latest", agents = "codex,claude-code" }
 ```
 
-| Option           | Default              | Description                                                                                                       |
-| ---------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `agents`         | Auto-detected        | Comma-separated string or array of target agents. Defaults to `.agents/skills` (Codex) plus detected linked tools |
-| `cli`            | `vercel-labs/skills` | Skill manager adapter identifier                                                                                  |
-| `repository_url` | GitHub HTTPS URL     | Alternate Git transport or local repository path (configured in TOML before resolution)                           |
+| Option           | Default                | Description                                                                             |
+| ---------------- | ---------------------- | --------------------------------------------------------------------------------------- |
+| `agents`         | User allowlist, if set | Comma-separated string or array of target agents. Can narrow the user allowlist.        |
+| `cli`            | `vercel-labs/skills`   | Skill manager adapter identifier                                                        |
+| `repository_url` | GitHub HTTPS URL       | Alternate Git transport or local repository path (configured in TOML before resolution) |
+
+### Global agent allowlist
+
+Set `agents.include` once in the Skills CLI user file at `~/.config/skills/config.yaml` (or `$XDG_CONFIG_HOME/skills/config.yaml`). The backend also recognizes `config.yml` when `config.yaml` is absent.
+
+```yaml
+agents:
+  include: [codex, claude-code, grok]
+```
+
+The backend uses these agents for global and project skills, including bundle members. It subtracts any `agents.exclude` entries and rejects an empty result or a per-skill request outside the list. The next prompt reconciles existing links for the active scopes. A project's Skills CLI config cannot expand the backend's selection.
+
+Without `agents.include`, existing skills keep their saved agents and new skills default to Codex plus detected linked tools. Universal clients can read the same directory regardless of the selection.
 
 **Supported agents:**
 
