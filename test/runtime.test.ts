@@ -649,7 +649,7 @@ test("prepareMigration and verifiedTree support global lockfiles and project ski
     process.execPath,
     [
       "--preload",
-      path.join(pluginRoot, "tests/home.ts"),
+      path.join(pluginRoot, "test/home.ts"),
       path.join(pluginRoot, "src/runtime.ts"),
       "migration-inventory",
       globalLock,

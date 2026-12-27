@@ -68,6 +68,6 @@
 
 - Keep changes focused and preserve the repository's zero-runtime-dependency design: TypeScript runs directly on Bun using built-in YAML and TOML parsers, and Lua hooks target Lua 5.1.
 - Preserve existing safety invariants around ownership snapshots, symlink boundaries, parent-directory checks, and transactional rollback.
-- Add or update test coverage under `tests/` for behavioral changes and bug fixes.
+- Add or update test coverage under `test/` for behavioral changes and bug fixes.
 - Ensure `mise run check` and `mise run test` pass before opening a pull request. CI runs both suites on Ubuntu amd64 and macOS arm64.
 - Do not open public issues or pull requests for security bugs; follow [SECURITY.md](SECURITY.md) instead.
