@@ -42,14 +42,12 @@ export async function repositoryFor<T>(
   const options = ctx.options || {};
   getAdapter(options.cli || "vercel-labs/skills");
   const url = options.repository_url || `https://github.com/${id.repository}.git`;
-  if (
-    !(
-      url.startsWith("https://") ||
-      url.startsWith("ssh://") ||
-      url.startsWith("git@") ||
-      path.isAbsolute(url)
-    )
-  )
+  if (!(
+    url.startsWith("https://") ||
+    url.startsWith("ssh://") ||
+    url.startsWith("git@") ||
+    path.isAbsolute(url)
+  ))
     throw new Error("unsupported repository URL");
   return withMirror(url, (mirror) => action({ ...mirror, ...id, options, url }));
 }
