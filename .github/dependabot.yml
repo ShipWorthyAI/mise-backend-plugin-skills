@@ -3,4 +3,11 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+        # Its version has to change together with the one that release.yml verifies with.
+        exclude-patterns: ["jdx/packslip"]
