@@ -42,7 +42,7 @@ jobs:
       - run: mise run check
       - run: mise run test
       # The oldest Bun that the plugin supports.
-      - run: mise x bun@1.4.5 -- bun test tests
+      - run: mise x bun@1.4.5 -- bun test ./test
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -64,4 +64,4 @@ jobs:
       - run: mise run check
       - run: mise run test
       # The oldest Bun that the plugin supports.
-      - run: mise x bun@1.4.5 -- bun test tests
+      - run: mise x bun@1.4.5 -- bun test ./test
