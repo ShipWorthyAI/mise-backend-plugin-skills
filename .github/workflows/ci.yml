@@ -41,6 +41,8 @@ jobs:
           mise exec -- bun install --frozen-lockfile
       - run: mise run check
       - run: mise run test
+      # The oldest Bun that the plugin supports.
+      - run: mise x bun@1.4.5 -- bun test tests
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -61,3 +63,5 @@ jobs:
           mise exec -- bun install --frozen-lockfile
       - run: mise run check
       - run: mise run test
+      # The oldest Bun that the plugin supports.
+      - run: mise x bun@1.4.5 -- bun test tests
