@@ -9,7 +9,7 @@ const pluginRoot = path.resolve(import.meta.dir, "..");
 const decoder = new TextDecoder();
 
 interface Result {
-  status: number;
+  status: number | null;
   stdout: string;
   stderr: string;
 }
@@ -194,7 +194,7 @@ function createFixture(directories: readonly string[]): Fixture {
   const runtime = (cwd: string): Result => runtimeCommand(["reconcile", cwd], cwd);
   const reconcile = (cwd: string): void => {
     const result = runtime(cwd);
-    if (result.status) throw new Error(result.stderr || result.stdout);
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout);
   };
   const content = (cwd: string): string =>
     fs.readFileSync(path.join(cwd, ".agents/skills/demo-skill/SKILL.md"), "utf8").trimEnd();

@@ -24,13 +24,13 @@ Based on [jdx/mise-backend-plugin-template](https://github.com/jdx/mise-backend-
    ```toml
    [settings]
    lockfile = true
-   
+
    [plugins]
    "vfox-backend:skills" = "packslip:ShipWorthyAI/mise-backend-plugin-skills#0.1.2"
-   
+
    [tools]
    "skills:vercel-labs/agent-skills/vercel-react-best-practices" = "latest"
-   
+
    [hooks]
    postinstall = 'script="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/plugins/skills/shell/postinstall.sh"; [ -f "$script" ] && sh "$script"'
    ```
