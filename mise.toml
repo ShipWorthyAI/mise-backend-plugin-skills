@@ -23,4 +23,4 @@ run = "hk fix --all"
 
 [tasks.test]
 description = "Exercise Git versions and real mise/Skills lifecycle isolation"
-run = "bun test tests"
+run = "bun test ./test"

@@ -248,7 +248,7 @@ function createFixture(directories: readonly string[]): Fixture {
     );
     fs.writeFileSync(
       path.join(bunInstall, "bin/bun"),
-      `#!/bin/sh\nexec ${shellQuote(process.execPath)} --preload ${shellQuote(path.join(pluginRoot, "tests/home.ts"))} "$@"\n`,
+      `#!/bin/sh\nexec ${shellQuote(process.execPath)} --preload ${shellQuote(path.join(pluginRoot, "test/home.ts"))} "$@"\n`,
       { mode: 0o755 },
     );
     const isolatedHome = successful(

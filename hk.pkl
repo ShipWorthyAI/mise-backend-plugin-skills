@@ -20,7 +20,7 @@ local checks: Mapping<String, Step | Group> = new Mapping {
     fix = runWithBun(Builtins.ox_lint.fix)
   }
   ["typescript"] = new Step {
-    glob = List("src/**/*.ts", "tests/**/*.ts", "tsconfig.json", "package.json", "bun.lock")
+    glob = List("src/**/*.ts", "test/**/*.ts", "tsconfig.json", "package.json", "bun.lock")
     check = "bun run typecheck"
   }
   ["oxfmt"] = (Builtins.oxfmt) {
